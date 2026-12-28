@@ -10,6 +10,8 @@ const recordatoriosRouter = require('./routes/recordatorios');
 const reparacionesRouter = require('./routes/reparaciones');
 const gastosRouter = require('./routes/gastos');
 const resumenRouter = require('./routes/resumen');
+const authRouter = require('./routes/auth');
+const tallerRouter = require('./routes/taller');
 
 const app = express();
 app.use(cors());
@@ -27,6 +29,8 @@ app.use('/api/recordatorios', recordatoriosRouter);
 app.use('/api/reparaciones', reparacionesRouter);
 app.use('/api/gastos', gastosRouter);
 app.use('/api/resumen', resumenRouter);
+app.use('/api/auth', authRouter);
+app.use('/api/taller', tallerRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: `Ruta no encontrada: ${req.method} ${req.originalUrl}` });

@@ -1,7 +1,8 @@
 const express = require('express');
 const { sql, getPool } = require('../db');
-const { asyncHandler, bad, notFound, text, number, dateOnly, idParam, toDate } = require('../utils');
+const { asyncHandler, bad, forbidden, notFound, text, number, dateOnly, idParam, toDate } = require('../utils');
 const { estadoRecordatorio, hoyISO, ORDEN_ESTADO } = require('../helpers');
+const { esEmpleado, validarAccesoVehiculo } = require('../authz');
 
 const router = express.Router();
 
@@ -36,11 +37,17 @@ async function obtenerRecordatorio(pool, id) {
   return result.recordset[0] ? mapRecordatorio(result.recordset[0]) : null;
 }
 
-async function listarRecordatorios(pool, vehiculoId = null) {
+async function listarRecordatorios(pool, vehiculoId = null, clienteId = null) {
   const result = await pool
     .request()
     .input('vehiculoId', sql.Int, vehiculoId)
-    .query(`${SELECT_RECORDATORIO} WHERE (@vehiculoId IS NULL OR r.VehiculoId = @vehiculoId) ORDER BY r.FechaRegistro DESC, r.Id DESC`);
+    .input('clienteId', sql.Int, clienteId)
+    .query(`
+      ${SELECT_RECORDATORIO}
+      WHERE (@vehiculoId IS NULL OR r.VehiculoId = @vehiculoId)
+        AND (@clienteId IS NULL OR v.ClienteId = @clienteId)
+      ORDER BY r.FechaRegistro DESC, r.Id DESC
+    `);
   return result.recordset.map(mapRecordatorio);
 }
 
@@ -49,7 +56,7 @@ router.get('/', asyncHandler(async (req, res) => {
   const estado = req.query.estado ? String(req.query.estado).toLowerCase() : null;
   const pool = await getPool();
 
-  let items = await listarRecordatorios(pool, vehiculoId);
+  let items = await listarRecordatorios(pool, vehiculoId, esEmpleado(req) ? null : req.session.id);
 
   if (estado === 'pendientes') items = items.filter((r) => !r.completado);
   else if (estado === 'completados') items = items.filter((r) => r.completado);
@@ -87,11 +94,7 @@ router.post('/', asyncHandler(async (req, res) => {
   }
 
   const pool = await getPool();
-  const vehiculo = await pool
-    .request()
-    .input('vehiculoId', sql.Int, vehiculoId)
-    .query('SELECT Id FROM dbo.Vehiculos WHERE Id = @vehiculoId');
-  if (!vehiculo.recordset[0]) notFound('Vehículo no encontrado');
+  await validarAccesoVehiculo(pool, vehiculoId, req);
 
   const insert = await pool
     .request()
@@ -113,6 +116,20 @@ router.patch('/:id/completar', asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const fecha = dateOnly((req.body || {}).fecha, { label: 'fecha de completado' }) || hoyISO();
   const pool = await getPool();
+  const registro = await pool
+    .request()
+    .input('id', sql.Int, id)
+    .query(`
+      SELECT r.Id, v.ClienteId
+      FROM dbo.Recordatorios r
+      INNER JOIN dbo.Vehiculos v ON v.Id = r.VehiculoId
+      WHERE r.Id = @id
+    `);
+  const actual = registro.recordset[0];
+  if (!actual) notFound('Recordatorio no encontrado');
+  if (!esEmpleado(req) && actual.ClienteId !== req.session.id) {
+    forbidden('No tienes permiso sobre este recordatorio');
+  }
 
   const result = await pool
     .request()
@@ -127,8 +144,21 @@ router.patch('/:id/completar', asyncHandler(async (req, res) => {
 router.delete('/:id', asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const pool = await getPool();
-  const result = await pool.request().input('id', sql.Int, id).query('DELETE FROM dbo.Recordatorios WHERE Id = @id');
-  if (!result.rowsAffected[0]) notFound('Recordatorio no encontrado');
+  const registro = await pool
+    .request()
+    .input('id', sql.Int, id)
+    .query(`
+      SELECT r.Id, v.ClienteId
+      FROM dbo.Recordatorios r
+      INNER JOIN dbo.Vehiculos v ON v.Id = r.VehiculoId
+      WHERE r.Id = @id
+    `);
+  const actual = registro.recordset[0];
+  if (!actual) notFound('Recordatorio no encontrado');
+  if (!esEmpleado(req) && actual.ClienteId !== req.session.id) {
+    forbidden('No tienes permiso sobre este recordatorio');
+  }
+  await pool.request().input('id', sql.Int, id).query('DELETE FROM dbo.Recordatorios WHERE Id = @id');
   res.status(204).end();
 }));
 

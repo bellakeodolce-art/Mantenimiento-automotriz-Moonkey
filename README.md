@@ -1,171 +1,254 @@
-# Mantenimiento Automotriz Moonkey — Backend (SQL Server)
+# Jeep Service — Mantenimiento Automotriz (Moonkey)
 
-Aplicación de mantenimiento automotriz: registro de vehículos, control de cambios de aceite, recordatorios de servicios, historial de reparaciones y control de gastos.
-
-La app móvil (React Native + Expo) la diseña el equipo aparte. Este repositorio contiene el **backend (API REST)** y la **base de datos SQL Server** que consume la app.
+Aplicación full stack de mantenimiento automotriz con estética editorial "Jeep Service — Cherokee Heritage": frontend móvil (React + Vite) para dueños y asesores, y backend REST (Express + SQL Server) con autenticación por rol.
 
 ```
-App móvil (Expo)  ──HTTP/JSON──▶  API REST (Node + Express, puerto 4000)  ──▶  SQL Server (Express, autenticación Windows)
+Frontend React/Vite (puerto 5173)  ──/api──▶  API Express (puerto 4000)  ──▶  SQL Server Express (Trusted Connection)
 ```
-
-> React Native/Expo no se conecta directamente a SQL Server: por seguridad y compatibilidad se usa una API REST intermedia. Por eso el proyecto pasó de SQLite a **SQL Server + API**.
 
 ## Estructura
 
 ```
-server/
+client/                     Frontend Vite + React + React Router + lucide-react
   src/
-    index.js              Servidor Express, CORS, manejo de errores
-    db.js                 Conexión a SQL Server (mssql + msnodesqlv8, Trusted Connection)
-    helpers.js            Cálculo de estados (vencido / próximo / pendiente)
-    utils.js              Validaciones y errores HTTP
+    App.jsx                 Rutas y guards por rol (cliente / empleado)
+    auth.jsx                Sesión local, vehículo seleccionado, login/logout
+    utils.js                Helpers de formato, tonos de estado y nombres de vehículo
+    styles.css              Tokens y estilos Jeep Service
+    pages/                  16 pantallas (dueño, asesor y acceso)
+    components/             Layouts y UI compartida
+  test/                     Pruebas unitarias (node:test) de helpers del frontend
+server/                     API Express + SQL Server
+  test/                     Pruebas unitarias (node:test) de seguridad, authz y validadores
+  src/
+    index.js                Servidor, CORS con allowlist, manejo de errores
+    security.js             Hash de contraseñas/PIN, sesiones con TTL, rate limiting y requireAuth/requireRole
+    authz.js                Validación de pertenencia de vehículos y órdenes
     routes/
-      vehiculos.js        CRUD de vehículos + estadísticas por vehículo
-      aceites.js          Cambios de aceite (crea recordatorio automático del próximo cambio)
-      recordatorios.js    Recordatorios de servicios (crear, listar, completar, eliminar)
-      reparaciones.js     Historial de reparaciones
-      gastos.js           Gastos adicionales + consolidado (aceites + reparaciones + otros)
-      resumen.js          Dashboard: totales, gastos por mes/categoría, alertas
-  sql/schema.sql          Esquema de la base de datos (tablas, índices, vista vw_Gastos)
+      auth.js               Login, logout, me, activación con código, recuperación
+      vehiculos.js          CRUD de vehículos + alta-taller (crea cliente, vehículo, código y orden)
+      aceites.js            Cambios de aceite + recordatorio automático
+      recordatorios.js      Recordatorios de servicios
+      reparaciones.js       Historial de reparaciones
+      gastos.js             Gastos consolidados + alta/eliminación
+      resumen.js            Dashboard agregado
+      taller.js             Panel, cobros, órdenes, etapas, cotización, inspección, chat y pagos
+  sql/schema.sql            Esquema SQL Server, índices y vista vw_Gastos
   scripts/
-    init-db.js            Crea la base de datos y aplica el esquema (idempotente)
-    seed.js               Inserta datos de ejemplo si no hay vehículos
-  .env.example            Variables de entorno
-  package.json
+    init-db.js              Crea la base y aplica el esquema (idempotente)
+    seed.js                 Seed básico si no hay vehículos
+    seed-demo.js            Seed demo Jeep Service (idempotente)
+  .env.example              Variables de entorno
 ```
 
 ## Requisitos
 
-- Node.js **22 o superior**
-- SQL Server Express en ejecución (por defecto la instancia `localhost\SQLEXPRESS`)
-- **ODBC Driver 18 for SQL Server** instalado
-- El usuario de Windows actual debe tener permisos en la instancia (por defecto `sysadmin` en SQL Express local)
+- Node.js 22 o superior
+- SQL Server Express en ejecución (`localhost\SQLEXPRESS` por defecto)
+- ODBC Driver 18 for SQL Server
+- Usuario de Windows con permisos en la instancia (por defecto `sysadmin` en SQL Express local)
 
 ## Puesta en marcha
+
+Backend:
 
 ```powershell
 cd server
 Copy-Item .env.example .env
 npm install
-npm run db:init     # crea la base de datos MantenimientoAutomotriz y sus tablas
-npm run db:seed     # (opcional) inserta 2 vehículos de ejemplo con historial
-npm run dev         # API en http://localhost:4000/api (o: npm start)
+npm run db:init       # crea MantenimientoAutomotriz y aplica el esquema
+npm run db:seed       # opcional: datos base iniciales
+npm run db:seed:demo  # datos demo Jeep Service
+npm run dev           # API en http://localhost:4000/api
 ```
 
-Variables de entorno (`server/.env`):
+Frontend (en otra terminal):
 
-| Variable     | Valor por defecto                  |
-|--------------|------------------------------------|
-| `PORT`       | `4000`                             |
-| `DB_SERVER`  | `localhost\SQLEXPRESS`             |
-| `DB_DATABASE`| `MantenimientoAutomotriz`          |
-| `DB_DRIVER`  | `ODBC Driver 18 for SQL Server`    |
+```powershell
+cd client
+npm install
+npm run dev           # http://localhost:5173 (Vite con proxy /api -> 4000)
+```
 
-La conexión usa autenticación integrada de Windows (`Trusted_Connection=yes`, `TrustServerCertificate=yes`). No hay contraseñas en el repositorio.
+Build de producción del frontend:
+
+```powershell
+cd client
+npm run build
+npm run preview
+```
+
+### Variables de entorno (`server/.env`)
+
+| Variable       | Valor por defecto                                   |
+|----------------|-----------------------------------------------------|
+| `PORT`         | `4000`                                              |
+| `DB_SERVER`    | `localhost\SQLEXPRESS`                              |
+| `DB_DATABASE`  | `MantenimientoAutomotriz`                           |
+| `DB_DRIVER`    | `ODBC Driver 18 for SQL Server`                     |
+| `AUTH_SECRET`  | Secreto usado para hashear contraseñas y PIN        |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173`       |
+| `NODE_ENV`     | `development` (en producción oculta `codigoDemo`)   |
+
+La conexión a SQL Server usa autenticación integrada de Windows (`Trusted_Connection=yes`, `TrustServerCertificate=yes`). No hay contraseñas de base de datos en el repositorio.
+
+## Credenciales demo
+
+| Rol | Usuario | Contraseña / PIN |
+|---|---|---|
+| Dueño Jeep | `roberto.vega@correo.mx` (o placa `XJ-92-4X4`) | `jeep1234` |
+| Dueño Jeep | `luis.morales@correo.mx` | `jeep1234` |
+| Asesor | `EMP-042` o `carlos.mendez@jeep.com` | `1234` |
+| Asesora | `EMP-017` o `sofia.torres@jeep.com` | `1234` |
+| Código de activación demo | `JEEP-8492` + teléfono `+52 55 4189 2210` | — |
+
+Datos demo: vehículos Jeep Cherokee XJ 4x4 1992 (`XJ-92-4X4`), Wrangler Rubicon 2023 (`JEP-804-B`) y Grand Cherokee L (`JEP-903-C`); órdenes `OS-8841` (En proceso, 65%, Por aprobar), `OS-8845` (Cotización, 20%, Sin cotización) y `OS-8839` (Pagado, folio `F-1042`). `db:seed:demo` es idempotente: crea lo que falte y reabre el código `JEEP-8492` por 7 días; no revierte cambios manuales ya guardados en órdenes, pagos o contraseñas.
+
+## Rutas del frontend
+
+- Públicas: `/login`, `/recuperar`, `/registrar-cliente` (activación con código).
+- Dueño: `/inicio`, `/aceite`, `/gastos`, `/historial`, `/proceso/:ordenId`, `/cotizacion/:ordenId`, `/chat/:ordenId`, `/inspeccion/:ordenId`.
+- Asesor: `/asesor`, `/asesor/ordenes`, `/asesor/vehiculos`, `/asesor/registrar-vehiculo`, `/asesor/cobros`, además de las vistas de proceso, cotización, chat e inspección.
+- Los guards redirigen a `/login` sin sesión y al panel correspondiente si el rol no coincide.
 
 ## Esquema de datos
 
-- **Vehiculos**: Marca, Modelo, Anio, Placa (única), Color, KilometrajeActual, Notas.
+- **Vehiculos**: Marca, Modelo, Anio, Placa (única), Color, KilometrajeActual, Notas, VIN, ClienteId, EspecificacionAceite.
+- **Clientes**: NombreCompleto, Telefono, Correo, PasswordHash, CuentaActiva.
+- **Empleados**: CodigoEmpleado, NombreCompleto, Sucursal, Correo, PinHash, Activo.
 - **CambiosAceite**: VehiculoId, Fecha, Kilometraje, TipoAceite, Litros, Costo, ProximoKilometraje, ProximaFecha, Taller, Notas.
 - **Reparaciones**: VehiculoId, Fecha, Descripcion, Taller, Kilometraje, Costo.
-- **Recordatorios**: VehiculoId, Tipo (`Cambio de aceite`, `SOAT`, `Tecnomecánica`, `Revisión general`, etc.), Descripcion, FechaProgramada, KilometrajeProgramado, Completado, FechaCompletado. Requiere al menos fecha o kilometraje.
-- **Gastos**: VehiculoId, Fecha, Categoria (`Lavado`, `Seguro`, `Impuestos`, ...), Descripcion, Monto.
-- **Vista `vw_Gastos`**: unifica los gastos de `CambiosAceite` (categoría `Aceite`), `Reparaciones` (categoría `Reparación`) y `Gastos` (su categoría). Es la fuente del control de gastos.
-
-Al eliminar un vehículo se eliminan en cascada sus aceites, recordatorios, reparaciones y gastos.
+- **Recordatorios**: VehiculoId, Tipo, Descripcion, FechaProgramada, KilometrajeProgramado, Completado, FechaCompletado.
+- **Gastos**: VehiculoId, Fecha, Categoria, Descripcion, Monto.
+- **CodigosAcceso**: VehiculoId, ClienteId, Codigo, CanalEnvio, Usado, ExpiraEn.
+- **OrdenesServicio**, **EtapasProceso**, **CotizacionConceptos**, **InspeccionPuntos**, **Mensajes**, **Pagos**.
+- **Vista `vw_Gastos`**: unifica cambios de aceite (categoría `Aceite`), reparaciones (`Reparación`) y gastos adicionales.
 
 ### Reglas automáticas
 
-- Al registrar un **cambio de aceite**:
-  - se actualiza `KilometrajeActual` del vehículo si el kilometraje registrado es mayor;
-  - se marcan como completados los recordatorios pendientes de tipo `Cambio de aceite` del vehículo, con la fecha del cambio;
-  - si se envía `proximoKilometraje` y/o `proximaFecha`, se crea un nuevo recordatorio pendiente `Cambio de aceite` para el próximo servicio.
-- Al registrar una **reparación** con kilometraje, se actualiza `KilometrajeActual` si es mayor.
-- Estados calculados de recordatorios y próximo aceite: `vencido`, `proximo` (vence en 7 días o 500 km), `pendiente`, `completado`.
+- Registrar cambio de aceite actualiza `KilometrajeActual` si es mayor, completa recordatorios pendientes de `Cambio de aceite` y crea el siguiente recordatorio si se envía próximo kilometraje/fecha.
+- Registrar reparación con kilometraje actualiza `KilometrajeActual` si es mayor.
+- Estados calculados: `vencido`, `proximo` (7 días o 500 km), `pendiente`, `completado`.
 
 ## API REST
 
-Base: `http://localhost:4000/api`  
-Formato: JSON, campos en `camelCase` y mensajes en español. Fechas en `YYYY-MM-DD` (sin zona horaria). Montos como número. Errores: `{ "error": "mensaje" }` con código 400/404/409/500.
+Base: `http://localhost:4000/api`. JSON en `camelCase`, fechas `YYYY-MM-DD`, montos numéricos. Errores: `{ "error": "mensaje" }` con 400/401/403/404/409/500.
 
-| Método | Ruta | Descripción |
+### Autenticación y autorización
+
+- Tras `POST /auth/login` o `POST /auth/activar`, enviar el token en el header `x-auth-token` en todas las rutas protegidas.
+- Los tokens expiran a las 24 horas y se guardan en memoria del servidor (se pierden al reiniciar).
+- `requireAuth` protege todos los routers de negocio; `requireRole('empleado')` restringe altas de vehículos, pagos, etapas, inspección y paneles de asesor.
+- Los clientes solo pueden leer/editar sus propios vehículos, órdenes, aceites, gastos, recordatorios y reparaciones; intentar acceder a recursos de otro cliente devuelve 403.
+- Rate limiting en memoria por IP + usuario/teléfono en `/auth/login` (15 intentos/15 min), `/auth/recuperar` (8/15 min), `/auth/recuperar/confirmar` (10/15 min), `/auth/activar` (15/15 min) y `/auth/activar/preview` (20/15 min); al excederlo responde 429 con `Retry-After`.
+- CORS solo permite los orígenes definidos en `CORS_ORIGINS`.
+- Los errores 500 devuelven un mensaje genérico; el detalle se registra solo en la consola del servidor.
+
+### Endpoints
+
+| Método | Ruta | Rol / notas |
 |---|---|---|
-| GET | `/health` | Verifica conexión a SQL Server |
-| GET | `/resumen` | Dashboard: totales, gastos por mes (últimos 6), por categoría, alertas, próximos aceites, últimos 5 gastos |
-| GET | `/vehiculos` | Lista vehículos con estadísticas (`totalGastado`, `proximoAceiteKm`, `proximoAceiteFecha`, `ultimoAceiteFecha`, `recordatoriosPendientes`, ...) |
-| GET | `/vehiculos/:id` | Detalle de un vehículo |
-| POST | `/vehiculos` | Crear vehículo |
-| PUT | `/vehiculos/:id` | Actualizar vehículo |
-| DELETE | `/vehiculos/:id` | Eliminar vehículo (cascada) |
-| GET | `/aceites?vehiculoId=` | Cambios de aceite (opcional filtro por vehículo) |
-| POST | `/aceites` | Registrar cambio de aceite |
-| DELETE | `/aceites/:id` | Eliminar cambio de aceite |
-| GET | `/recordatorios?vehiculoId=&estado=` | Recordatorios. `estado`: `pendientes`, `completados`, `vencidos`, `proximos`, `alertas` |
-| POST | `/recordatorios` | Crear recordatorio |
-| PATCH | `/recordatorios/:id/completar` | Marcar como completado (body opcional `{ "fecha": "YYYY-MM-DD" }`) |
-| DELETE | `/recordatorios/:id` | Eliminar recordatorio |
-| GET | `/reparaciones?vehiculoId=` | Historial de reparaciones |
-| POST | `/reparaciones` | Registrar reparación |
-| DELETE | `/reparaciones/:id` | Eliminar reparación |
-| GET | `/gastos?vehiculoId=&categoria=&desde=&hasta=` | Gastos consolidados + `total`, `porCategoria`, `porMes` |
-| POST | `/gastos` | Registrar gasto adicional |
-| DELETE | `/gastos/:origen/:id` | Eliminar gasto consolidado. `origen`: `aceite`, `reparacion` o `gasto` |
+| GET | `/health` | Público |
+| POST | `/auth/login` | Público. Body: `{ role, identificador, password }` |
+| POST | `/auth/logout` | Revoca el token actual |
+| GET | `/auth/me` | Sesión actual |
+| POST | `/auth/activar/preview` | Público. Valida código + teléfono y muestra vehículo/orden |
+| POST | `/auth/activar` | Público. Activa cuenta de cliente y devuelve sesión |
+| POST | `/auth/recuperar` | Público. `codigoDemo` solo fuera de producción |
+| POST | `/auth/recuperar/confirmar` | Público. Cambia contraseña o PIN |
+| GET | `/taller/panel` | Empleado. Órdenes activas y estadísticas |
+| GET | `/taller/cobros` | Empleado. Cobrado hoy, meta, por cobrar y cuentas |
+| GET | `/taller/ordenes?q=&clienteId=&vehiculoId=&activas=` | Empleado ve todas; cliente solo las propias |
+| GET | `/taller/ordenes/:id` | Empleado o cliente dueño de la orden |
+| POST | `/taller/ordenes` | Empleado. Crea orden con etapas, cotización e inspección |
+| PATCH | `/taller/ordenes/:id` | Empleado |
+| PATCH | `/taller/ordenes/:id/etapas/:numero` | Empleado. `numero` 1-4 |
+| PATCH | `/taller/ordenes/:id/cotizacion` | Cliente dueño solo `Aprobada`/`Rechazada`; empleado cualquier estado |
+| PATCH | `/taller/ordenes/:id/inspeccion` | Empleado |
+| GET | `/taller/ordenes/:id/mensajes` | Empleado o cliente dueño |
+| POST | `/taller/ordenes/:id/mensajes` | Emisor forzado según rol (`cliente`/`asesor`) |
+| POST | `/taller/ordenes/:id/pago` | Empleado. Registra pago, recibo y reparación |
+| GET | `/vehiculos` | Empleado ve todos; cliente solo los propios |
+| GET | `/vehiculos/:id` | Con validación de pertenencia |
+| POST | `/vehiculos/alta-taller` | Empleado. Crea cliente/vehículo/código/orden |
+| POST/PUT/DELETE | `/vehiculos`, `/vehiculos/:id` | Empleado |
+| GET | `/aceites?vehiculoId=` | Filtrado por dueño para clientes |
+| POST | `/aceites` | Cliente dueño o empleado |
+| DELETE | `/aceites/:id` | Con validación de pertenencia |
+| GET | `/recordatorios?vehiculoId=&estado=` | Filtrado por dueño para clientes |
+| POST | `/recordatorios` | Cliente dueño o empleado |
+| PATCH | `/recordatorios/:id/completar` | Con validación de pertenencia |
+| DELETE | `/recordatorios/:id` | Con validación de pertenencia |
+| GET | `/reparaciones?vehiculoId=` | Filtrado por dueño para clientes |
+| POST/DELETE | `/reparaciones`, `/reparaciones/:id` | Empleado |
+| GET | `/gastos?vehiculoId=&categoria=&desde=&hasta=` | Filtrado por dueño para clientes |
+| POST | `/gastos` | Cliente dueño o empleado |
+| DELETE | `/gastos/:origen/:id` | `origen`: `aceite`, `reparacion` o `gasto`; con validación de pertenencia |
+| GET | `/resumen` | Empleado global; cliente solo sus vehículos/gastos |
 
 ### Ejemplos
 
-Crear vehículo:
+Login de dueño:
 
 ```http
-POST /api/vehiculos
+POST /api/auth/login
 Content-Type: application/json
 
-{ "marca": "Toyota", "modelo": "Corolla", "anio": 2020, "placa": "ABC-123", "color": "Blanco", "kilometrajeActual": 45200, "notas": "Vehículo principal" }
+{ "role": "cliente", "identificador": "roberto.vega@correo.mx", "password": "jeep1234" }
 ```
 
-Registrar cambio de aceite (crea el recordatorio del próximo servicio):
+Registrar cambio de aceite (requiere `x-auth-token`):
 
 ```http
 POST /api/aceites
 Content-Type: application/json
+x-auth-token: <token>
 
-{ "vehiculoId": 1, "fecha": "2026-12-28", "kilometraje": 45200, "tipoAceite": "5W-30", "litros": 4.5, "costo": 235000, "proximoKilometraje": 50200, "proximaFecha": "2027-06-28", "taller": "Taller Los Pinos" }
+{ "vehiculoId": 5, "fecha": "2026-12-28", "kilometraje": 148200, "tipoAceite": "10W-40 Alto Kilometraje", "litros": 4.5, "costo": 2150, "proximoKilometraje": 154200, "proximaFecha": "2027-06-28", "taller": "Filtro Mopar MO-090" }
 ```
 
-Crear recordatorio:
+Registrar pago (solo empleado):
 
 ```http
-POST /api/recordatorios
+POST /api/taller/ordenes/1/pago
 Content-Type: application/json
+x-auth-token: <token-empleado>
 
-{ "vehiculoId": 1, "tipo": "SOAT", "descripcion": "Renovación del SOAT", "fechaProgramada": "2027-01-15" }
+{ "monto": 2400, "metodo": "Transferencia" }
 ```
 
-Respuesta de `GET /api/resumen` (resumida):
+## Pruebas y validación
 
-```json
-{
-  "hoy": "2026-12-28",
-  "stats": { "vehiculos": 2, "gastoTotal": 3295000, "gastoMes": 205000, "gastoAceite": 730000, "gastoReparaciones": 890000, "gastoOtros": 1675000, "recordatoriosPendientes": 6, "alertas": 3 },
-  "gastosPorMes": [{ "mes": "2026-07", "total": 480000 }, "..."],
-  "porCategoria": [{ "categoria": "Reparación", "total": 890000 }, "..."],
-  "alertas": [{ "id": 2, "tipo": "SOAT", "vehiculo": "Toyota Corolla", "fechaProgramada": "2026-12-23", "estado": "vencido", "..." : "..." }],
-  "proximosAceites": [{ "vehiculo": "Mazda CX-5", "proximoKilometraje": 30000, "kilometrajeActual": 29600, "estado": "proximo" }],
-  "ultimosGastos": [{ "categoria": "Lavado", "descripcion": "Lavado y encerado", "monto": 25000, "origen": "gasto" }]
-}
+Pruebas unitarias incluidas en el repo (no requieren SQL Server):
+
+```powershell
+cd server; npm test   # seguridad, rate limiting, authz y validadores (17 pruebas)
+cd client; npm test   # helpers de formato, estados y totales (7 pruebas)
 ```
 
-## Conexión desde la app móvil (Expo)
+Validado con backend + SQL Server locales:
 
-- **Web / emulador iOS**: `http://localhost:4000/api`
-- **Emulador Android**: `http://10.0.2.2:4000/api`
-- **Dispositivo físico**: `http://<IP-LAN-de-tu-PC>:4000/api` (la API escucha en `0.0.0.0`; permite el puerto 4000 en el firewall de Windows). En Expo usa `EXPO_PUBLIC_API_URL` para configurarla.
+- `npm test` en `server/` y `client/`: 24 pruebas aprobadas, 0 fallidas.
+- `npm run build` en `client/` (Vite 6 + React Router 7) sin errores.
+- Smoke test de todas las rutas de dueño y asesor en viewport 390×844 con Edge/Playwright: sin errores de consola, guards y navegación correctos.
+- Flujos E2E en navegador: alta de gasto, aprobación de cotización, chat, cambio de aceite, completar recordatorio, registro de pago, inspección, alta de vehículo, activación de cliente nuevo con su código y páginas públicas.
+- Pruebas de autorización/IDOR: 401 sin token, 403 en accesos cruzados de cliente y en endpoints de asesor, CORS bloqueando orígenes no permitidos, recuperación de contraseña con cliente temporal.
+- Rate limiting verificado en vivo: 429 con `Retry-After` al exceder intentos de login y recuperación, sin afectar otros usuarios/IPs.
+- `npm audit` en `client/` y `server/`: 0 vulnerabilidades.
+- Datos demo restaurados al estado base (OS-8841 En proceso 65% Por aprobar; OS-8845 Cotización 20% Sin cotización; OS-8839 Pagado; `JEEP-8492` activo).
 
-CORS está habilitado para todos los orígenes en desarrollo.
-
-## Pruebas rápidas
+Pruebas rápidas manuales:
 
 ```powershell
 Invoke-RestMethod http://localhost:4000/api/health
-Invoke-RestMethod http://localhost:4000/api/resumen
-Invoke-RestMethod http://localhost:4000/api/vehiculos
+$login = Invoke-RestMethod -Method Post http://localhost:4000/api/auth/login -ContentType 'application/json' -Body '{"role":"empleado","identificador":"EMP-042","password":"1234"}'
+Invoke-RestMethod http://localhost:4000/api/taller/panel -Headers @{ 'x-auth-token' = $login.token }
 ```
+
+## Solución de problemas
+
+- **La API no conecta a SQL Server**: verifica que el servicio `SQL Server (SQLEXPRESS)` esté iniciado, que exista la base `MantenimientoAutomotriz` (`npm run db:init`) y que el ODBC Driver 18 esté instalado.
+- **Error 401 en el frontend**: la sesión expiró o el backend se reinició (las sesiones viven en memoria); vuelve a iniciar sesión.
+- **Error de CORS**: agrega el origen del frontend a `CORS_ORIGINS` en `server/.env` y reinicia el backend.
+- **Puerto ocupado**: cambia `PORT` en `server/.env` y el proxy de `client/vite.config.js` si corresponde.
+- **Código de activación usado/expirado**: ejecuta `cd server && npm run db:seed:demo` para reabrir `JEEP-8492` por 7 días.

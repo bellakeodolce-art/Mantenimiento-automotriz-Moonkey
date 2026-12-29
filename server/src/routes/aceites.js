@@ -1,6 +1,7 @@
 const express = require('express');
 const { sql, getPool } = require('../db');
-const { asyncHandler, notFound, text, number, dateOnly, idParam, toDate, toNum } = require('../utils');
+const { asyncHandler, forbidden, notFound, text, number, dateOnly, idParam, toDate, toNum } = require('../utils');
+const { esEmpleado, validarAccesoVehiculo } = require('../authz');
 
 const router = express.Router();
 
@@ -39,11 +40,18 @@ async function obtenerAceite(pool, id) {
 
 router.get('/', asyncHandler(async (req, res) => {
   const vehiculoId = req.query.vehiculoId ? idParam(req.query.vehiculoId, 'vehiculoId') : null;
+  const clienteId = esEmpleado(req) ? null : req.session.id;
   const pool = await getPool();
   const result = await pool
     .request()
     .input('vehiculoId', sql.Int, vehiculoId)
-    .query(`${SELECT_ACEITE} WHERE (@vehiculoId IS NULL OR c.VehiculoId = @vehiculoId) ORDER BY c.Fecha DESC, c.Id DESC`);
+    .input('clienteId', sql.Int, clienteId)
+    .query(`
+      ${SELECT_ACEITE}
+      WHERE (@vehiculoId IS NULL OR c.VehiculoId = @vehiculoId)
+        AND (@clienteId IS NULL OR v.ClienteId = @clienteId)
+      ORDER BY c.Fecha DESC, c.Id DESC
+    `);
   res.json(result.recordset.map(mapAceite));
 }));
 
@@ -69,6 +77,7 @@ router.post('/', asyncHandler(async (req, res) => {
     `Próximo cambio de aceite (${tipoAceite})`;
 
   const pool = await getPool();
+  await validarAccesoVehiculo(pool, vehiculoId, req);
   const tx = new sql.Transaction(pool);
   await tx.begin();
 
@@ -143,8 +152,21 @@ router.post('/', asyncHandler(async (req, res) => {
 router.delete('/:id', asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const pool = await getPool();
-  const result = await pool.request().input('id', sql.Int, id).query('DELETE FROM dbo.CambiosAceite WHERE Id = @id');
-  if (!result.rowsAffected[0]) notFound('Cambio de aceite no encontrado');
+  const registro = await pool
+    .request()
+    .input('id', sql.Int, id)
+    .query(`
+      SELECT c.Id, v.ClienteId
+      FROM dbo.CambiosAceite c
+      INNER JOIN dbo.Vehiculos v ON v.Id = c.VehiculoId
+      WHERE c.Id = @id
+    `);
+  const actual = registro.recordset[0];
+  if (!actual) notFound('Cambio de aceite no encontrado');
+  if (!esEmpleado(req) && actual.ClienteId !== req.session.id) {
+    forbidden('No tienes permiso sobre este cambio de aceite');
+  }
+  await pool.request().input('id', sql.Int, id).query('DELETE FROM dbo.CambiosAceite WHERE Id = @id');
   res.status(204).end();
 }));
 

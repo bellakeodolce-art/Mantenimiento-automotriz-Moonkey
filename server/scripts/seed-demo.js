@@ -234,6 +234,15 @@ async function ensureOrden(pool, data) {
     ordenId = insert.recordset[0].id;
   }
 
+  if (data.horaEntrega) {
+    const [hh, mm] = data.horaEntrega.split(':').map(Number);
+    await pool
+      .request()
+      .input('ordenId', sql.Int, ordenId)
+      .input('entrega', sql.DateTime2, dateTimeFromNow(0, hh, mm || 0))
+      .query('UPDATE dbo.OrdenesServicio SET EntregaEstimada = @entrega WHERE Id = @ordenId');
+  }
+
   const etapas = await pool.request().input('ordenId', sql.Int, ordenId).query('SELECT COUNT(*) AS total FROM dbo.EtapasProceso WHERE OrdenId = @ordenId');
   if (!Number(etapas.recordset[0].total)) {
     for (const etapa of data.etapas) {
@@ -484,6 +493,7 @@ async function main() {
     diagnostico: 'Se detectó aceite degradado en diferencial delantero y resequedad en cruceta derecha. Cable de winch con holgura leve.',
     evidenciaTexto: 'Se detectó aceite degradado en diferencial delantero y resequedad en cruceta derecha. Cable de winch con holgura leve.',
     horaCreacion: 8,
+    horaEntrega: '17:30',
     etapas: [
       { numeroPaso: 1, titulo: 'Recepción en bahía', detalle: 'Registro de VIN, color, kilometraje (148,200 km) y envío de código al dueño.', estado: 'Completado', actualizadoEn: dateTimeFromNow(0, 9, 15) },
       { numeroPaso: 2, titulo: 'Diagnóstico 4x4', detalle: 'Inspección de diferenciales Dana 30/35, crucetas delanteras y cableado de winch.', estado: 'Completado', actualizadoEn: dateTimeFromNow(0, 10, 40) },
@@ -517,6 +527,7 @@ async function main() {
     diagnostico: 'Servicio de mantenimiento de 28,000 km. Aceite ligeramente vencido por 400 km.',
     evidenciaTexto: 'Cambio de aceite programado para Wrangler Rubicon 2023 con filtro Mopar original.',
     horaCreacion: 9,
+    horaEntrega: '17:30',
     etapas: [
       { numeroPaso: 1, titulo: 'Recepción en bahía', detalle: 'Registro de VIN, color y kilometraje (28,400 km).', estado: 'Completado', actualizadoEn: dateTimeFromNow(0, 9, 10) },
       { numeroPaso: 2, titulo: 'Diagnóstico 4x4', detalle: 'Revisión de niveles, filtro y estado del aceite 5W-30.', estado: 'Activo', actualizadoEn: dateTimeFromNow(0, 9, 30) },
@@ -542,6 +553,7 @@ async function main() {
     diagnostico: 'Servicio completo de 30,000 km con revisión multipunto sin hallazgos urgentes.',
     evidenciaTexto: 'Servicio de 30,000 km completado. Pago con tarjeta terminación 4821.',
     horaCreacion: 7,
+    horaEntrega: '12:00',
     etapas: [
       { numeroPaso: 1, titulo: 'Recepción en bahía', detalle: 'Registro de VIN, color y kilometraje (45,900 km).', estado: 'Completado', actualizadoEn: dateTimeFromNow(0, 7, 20) },
       { numeroPaso: 2, titulo: 'Diagnóstico 4x4', detalle: 'Inspección multipunto sin hallazgos urgentes.', estado: 'Completado', actualizadoEn: dateTimeFromNow(0, 8, 0) },

@@ -3,6 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const { getPool } = require('./db');
 const { asyncHandler } = require('./utils');
+const { requireAuth } = require('./security');
 
 const vehiculosRouter = require('./routes/vehiculos');
 const aceitesRouter = require('./routes/aceites');
@@ -14,7 +15,16 @@ const authRouter = require('./routes/auth');
 const tallerRouter = require('./routes/taller');
 
 const app = express();
-app.use(cors());
+const origenesPermitidos = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || origenesPermitidos.includes(origin)) return callback(null, true);
+    return callback(null, false);
+  },
+}));
 app.use(express.json());
 
 app.get('/api/health', asyncHandler(async (req, res) => {
@@ -23,14 +33,14 @@ app.get('/api/health', asyncHandler(async (req, res) => {
   res.json({ ok: true, ...result.recordset[0] });
 }));
 
-app.use('/api/vehiculos', vehiculosRouter);
-app.use('/api/aceites', aceitesRouter);
-app.use('/api/recordatorios', recordatoriosRouter);
-app.use('/api/reparaciones', reparacionesRouter);
-app.use('/api/gastos', gastosRouter);
-app.use('/api/resumen', resumenRouter);
+app.use('/api/vehiculos', requireAuth, vehiculosRouter);
+app.use('/api/aceites', requireAuth, aceitesRouter);
+app.use('/api/recordatorios', requireAuth, recordatoriosRouter);
+app.use('/api/reparaciones', requireAuth, reparacionesRouter);
+app.use('/api/gastos', requireAuth, gastosRouter);
+app.use('/api/resumen', requireAuth, resumenRouter);
 app.use('/api/auth', authRouter);
-app.use('/api/taller', tallerRouter);
+app.use('/api/taller', requireAuth, tallerRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: `Ruta no encontrada: ${req.method} ${req.originalUrl}` });

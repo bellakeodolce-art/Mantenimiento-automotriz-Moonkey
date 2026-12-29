@@ -1,6 +1,8 @@
 const express = require('express');
 const { sql, getPool } = require('../db');
-const { asyncHandler, bad, notFound, text, number, idParam, toNum } = require('../utils');
+const { asyncHandler, bad, forbidden, notFound, text, number, idParam, toNum } = require('../utils');
+const { requireRole } = require('../security');
+const { esEmpleado } = require('../authz');
 const { obtenerOrdenCompleta } = require('./taller');
 
 const router = express.Router();
@@ -81,7 +83,11 @@ function validarVehiculo(body) {
 
 router.get('/', asyncHandler(async (req, res) => {
   const pool = await getPool();
-  const result = await pool.request().query(`${SELECT_VEHICULO} ORDER BY v.FechaRegistro DESC, v.Id DESC`);
+  const clienteId = esEmpleado(req) ? null : req.session.id;
+  const result = await pool
+    .request()
+    .input('clienteId', sql.Int, clienteId)
+    .query(`${SELECT_VEHICULO} WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId) ORDER BY v.FechaRegistro DESC, v.Id DESC`);
   res.json(result.recordset.map(mapVehiculo));
 }));
 
@@ -90,6 +96,9 @@ router.get('/:id', asyncHandler(async (req, res) => {
   const pool = await getPool();
   const vehiculo = await obtenerVehiculo(pool, id);
   if (!vehiculo) notFound('Vehículo no encontrado');
+  if (!esEmpleado(req) && vehiculo.clienteId !== req.session.id) {
+    forbidden('No tienes permiso para acceder a este vehículo');
+  }
   res.json(vehiculo);
 }));
 
@@ -115,7 +124,7 @@ async function folioUnico(tx) {
   return `OS-${Date.now().toString().slice(-4)}`;
 }
 
-router.post('/alta-taller', asyncHandler(async (req, res) => {
+router.post('/alta-taller', requireRole('empleado'), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const nombreDueno = text(body.nombreDueno, { required: true, max: 120, label: 'nombre del dueño' });
   const telefono = text(body.telefono, { required: true, max: 30, label: 'teléfono' });
@@ -137,7 +146,7 @@ router.post('/alta-taller', asyncHandler(async (req, res) => {
   const tx = new sql.Transaction(pool);
   await tx.begin();
   try {
-    let empleadoId = body.empleadoId ? Number(body.empleadoId) : null;
+    let empleadoId = req.session.id;
     if (!empleadoId) {
       const emp = await new sql.Request(tx).query('SELECT TOP 1 Id FROM dbo.Empleados WHERE Activo = 1 ORDER BY Id');
       empleadoId = emp.recordset[0]?.Id ?? null;
@@ -272,7 +281,7 @@ router.post('/alta-taller', asyncHandler(async (req, res) => {
   }
 }));
 
-router.post('/', asyncHandler(async (req, res) => {
+router.post('/', requireRole('empleado'), asyncHandler(async (req, res) => {
   const data = validarVehiculo(req.body || {});
   const pool = await getPool();
   const result = await pool
@@ -296,7 +305,7 @@ router.post('/', asyncHandler(async (req, res) => {
   res.status(201).json(creado);
 }));
 
-router.put('/:id', asyncHandler(async (req, res) => {
+router.put('/:id', requireRole('empleado'), asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const data = validarVehiculo(req.body || {});
   const pool = await getPool();
@@ -327,7 +336,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
   res.json(await obtenerVehiculo(pool, id));
 }));
 
-router.delete('/:id', asyncHandler(async (req, res) => {
+router.delete('/:id', requireRole('empleado'), asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const pool = await getPool();
   const result = await pool.request().input('id', sql.Int, id).query('DELETE FROM dbo.Vehiculos WHERE Id = @id');

@@ -1,6 +1,8 @@
 const express = require('express');
 const { sql, getPool } = require('../db');
 const { asyncHandler, notFound, text, number, dateOnly, idParam, toDate, toNum } = require('../utils');
+const { requireRole } = require('../security');
+const { esEmpleado } = require('../authz');
 
 const router = express.Router();
 
@@ -25,15 +27,22 @@ function mapReparacion(row) {
 
 router.get('/', asyncHandler(async (req, res) => {
   const vehiculoId = req.query.vehiculoId ? idParam(req.query.vehiculoId, 'vehiculoId') : null;
+  const clienteId = esEmpleado(req) ? null : req.session.id;
   const pool = await getPool();
   const result = await pool
     .request()
     .input('vehiculoId', sql.Int, vehiculoId)
-    .query(`${SELECT_REPARACION} WHERE (@vehiculoId IS NULL OR r.VehiculoId = @vehiculoId) ORDER BY r.Fecha DESC, r.Id DESC`);
+    .input('clienteId', sql.Int, clienteId)
+    .query(`
+      ${SELECT_REPARACION}
+      WHERE (@vehiculoId IS NULL OR r.VehiculoId = @vehiculoId)
+        AND (@clienteId IS NULL OR v.ClienteId = @clienteId)
+      ORDER BY r.Fecha DESC, r.Id DESC
+    `);
   res.json(result.recordset.map(mapReparacion));
 }));
 
-router.post('/', asyncHandler(async (req, res) => {
+router.post('/', requireRole('empleado'), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const vehiculoId = number(body.vehiculoId, { required: true, integer: true, min: 1, label: 'vehículo' });
   const fecha = dateOnly(body.fecha, { required: true, label: 'fecha' });
@@ -80,7 +89,7 @@ router.post('/', asyncHandler(async (req, res) => {
   res.status(201).json(mapReparacion(creado.recordset[0]));
 }));
 
-router.delete('/:id', asyncHandler(async (req, res) => {
+router.delete('/:id', requireRole('empleado'), asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const pool = await getPool();
   const result = await pool.request().input('id', sql.Int, id).query('DELETE FROM dbo.Reparaciones WHERE Id = @id');

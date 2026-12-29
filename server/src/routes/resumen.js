@@ -3,6 +3,7 @@ const { sql, getPool } = require('../db');
 const { asyncHandler, toNum } = require('../utils');
 const { hoyISO, estadoAceite, ORDEN_ESTADO } = require('../helpers');
 const { listarRecordatorios } = require('./recordatorios');
+const { esEmpleado } = require('../authz');
 
 const router = express.Router();
 
@@ -23,15 +24,28 @@ function ultimosMeses(cantidad) {
 router.get('/', asyncHandler(async (req, res) => {
   const pool = await getPool();
   const hoy = hoyISO();
+  const clienteId = esEmpleado(req) ? null : req.session.id;
+  const request = () => pool.request().input('clienteId', sql.Int, clienteId);
 
-  const statsResult = await pool.request().query(`
+  const statsResult = await request().query(`
     SELECT
-      (SELECT COUNT(*) FROM dbo.Vehiculos) AS vehiculos,
-      (SELECT ISNULL(SUM(Monto), 0) FROM dbo.vw_Gastos) AS gastoTotal,
-      (SELECT ISNULL(SUM(Monto), 0) FROM dbo.vw_Gastos
-        WHERE Fecha >= DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1)) AS gastoMes,
-      (SELECT ISNULL(SUM(Monto), 0) FROM dbo.vw_Gastos WHERE Categoria = N'Aceite') AS gastoAceite,
-      (SELECT ISNULL(SUM(Monto), 0) FROM dbo.vw_Gastos WHERE Categoria = N'Reparación') AS gastoReparaciones
+      (SELECT COUNT(*) FROM dbo.Vehiculos v
+        WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId)) AS vehiculos,
+      (SELECT ISNULL(SUM(g.Monto), 0) FROM dbo.vw_Gastos g
+        INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
+        WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId)) AS gastoTotal,
+      (SELECT ISNULL(SUM(g.Monto), 0) FROM dbo.vw_Gastos g
+        INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
+        WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId)
+          AND g.Fecha >= DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1)) AS gastoMes,
+      (SELECT ISNULL(SUM(g.Monto), 0) FROM dbo.vw_Gastos g
+        INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
+        WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId)
+          AND g.Categoria = N'Aceite') AS gastoAceite,
+      (SELECT ISNULL(SUM(g.Monto), 0) FROM dbo.vw_Gastos g
+        INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
+        WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId)
+          AND g.Categoria = N'Reparación') AS gastoReparaciones
   `);
   const s = statsResult.recordset[0];
   const gastoTotal = toNum(s.gastoTotal);
@@ -39,31 +53,33 @@ router.get('/', asyncHandler(async (req, res) => {
   const gastoReparaciones = toNum(s.gastoReparaciones);
 
   const meses = ultimosMeses(6);
-  const porMesResult = await pool
-    .request()
-    .query(`
-      SELECT CONVERT(char(7), Fecha, 126) AS mes, SUM(Monto) AS total
-      FROM dbo.vw_Gastos
-      WHERE Fecha >= DATEADD(month, -5, DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1))
-      GROUP BY CONVERT(char(7), Fecha, 126)
+  const porMesResult = await request().query(`
+      SELECT CONVERT(char(7), g.Fecha, 126) AS mes, SUM(g.Monto) AS total
+      FROM dbo.vw_Gastos g
+      INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
+      WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId)
+        AND g.Fecha >= DATEADD(month, -5, DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1))
+      GROUP BY CONVERT(char(7), g.Fecha, 126)
       ORDER BY mes
     `);
   const totalesPorMes = new Map(porMesResult.recordset.map((r) => [r.mes, toNum(r.total)]));
   const gastosPorMes = meses.map((mes) => ({ mes, total: totalesPorMes.get(mes) ?? 0 }));
 
-  const porCategoriaResult = await pool.request().query(`
-    SELECT Categoria AS categoria, SUM(Monto) AS total
-    FROM dbo.vw_Gastos
-    GROUP BY Categoria
-    ORDER BY SUM(Monto) DESC
+  const porCategoriaResult = await request().query(`
+    SELECT g.Categoria AS categoria, SUM(g.Monto) AS total
+    FROM dbo.vw_Gastos g
+    INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
+    WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId)
+    GROUP BY g.Categoria
+    ORDER BY SUM(g.Monto) DESC
   `);
   const porCategoria = porCategoriaResult.recordset.map((r) => ({ categoria: r.categoria, total: toNum(r.total) }));
 
-  const recordatorios = await listarRecordatorios(pool, null);
+  const recordatorios = await listarRecordatorios(pool, null, clienteId);
   const pendientes = recordatorios.filter((r) => !r.completado);
   const alertas = pendientes.filter((r) => r.estado === 'vencido' || r.estado === 'proximo').slice(0, 6);
 
-  const aceitesResult = await pool.request().query(`
+  const aceitesResult = await request().query(`
     SELECT
       v.Id AS vehiculoId,
       v.Marca + ' ' + v.Modelo AS vehiculo,
@@ -81,7 +97,8 @@ router.get('/', asyncHandler(async (req, res) => {
       WHERE c.VehiculoId = v.Id
       ORDER BY c.Fecha DESC, c.Id DESC
     ) ua
-    WHERE ua.ProximoKilometraje IS NOT NULL OR ua.ProximaFecha IS NOT NULL
+    WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId)
+      AND (ua.ProximoKilometraje IS NOT NULL OR ua.ProximaFecha IS NOT NULL)
   `);
   const proximosAceites = aceitesResult.recordset
     .map((row) => ({
@@ -91,7 +108,7 @@ router.get('/', asyncHandler(async (req, res) => {
     }))
     .sort((a, b) => ORDEN_ESTADO[a.estado] - ORDEN_ESTADO[b.estado]);
 
-  const ultimosGastosResult = await pool.request().query(`
+  const ultimosGastosResult = await request().query(`
     SELECT TOP 5
       g.Id AS id,
       g.VehiculoId AS vehiculoId,
@@ -104,6 +121,7 @@ router.get('/', asyncHandler(async (req, res) => {
       v.Placa AS placa
     FROM dbo.vw_Gastos g
     INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
+    WHERE (@clienteId IS NULL OR v.ClienteId = @clienteId)
     ORDER BY g.Fecha DESC, g.Id DESC
   `);
   const ultimosGastos = ultimosGastosResult.recordset.map((r) => ({ ...r, monto: toNum(r.monto) }));

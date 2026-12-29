@@ -7,12 +7,47 @@ const {
   createToken,
   getSession,
   revokeToken,
+  createRateLimiter,
   createResetCode,
   verifyResetCode,
   clearResetCode,
 } = require('../security');
 
 const router = express.Router();
+
+const WINDOW_MS = 15 * 60 * 1000;
+const ipOf = (req) => req.ip || req.socket?.remoteAddress || 'unknown';
+const bodyKey = (field) => (req) => String(req.body?.[field] || '').trim().toLowerCase();
+
+const loginLimiter = createRateLimiter({
+  windowMs: WINDOW_MS,
+  max: 15,
+  keyGenerator: (req) => `login|${ipOf(req)}|${bodyKey('identificador')(req)}`,
+  message: 'Demasiados intentos de inicio de sesión. Intenta de nuevo en unos minutos.',
+});
+const activatePreviewLimiter = createRateLimiter({
+  windowMs: WINDOW_MS,
+  max: 20,
+  keyGenerator: (req) => `activar-preview|${ipOf(req)}|${bodyKey('telefono')(req)}`,
+});
+const activateLimiter = createRateLimiter({
+  windowMs: WINDOW_MS,
+  max: 15,
+  keyGenerator: (req) => `activar|${ipOf(req)}|${bodyKey('telefono')(req)}`,
+  message: 'Demasiados intentos de activación. Intenta de nuevo en unos minutos.',
+});
+const recoverLimiter = createRateLimiter({
+  windowMs: WINDOW_MS,
+  max: 8,
+  keyGenerator: (req) => `recuperar|${ipOf(req)}|${bodyKey('identificador')(req)}`,
+  message: 'Demasiadas solicitudes de recuperación. Intenta de nuevo en unos minutos.',
+});
+const confirmRecoverLimiter = createRateLimiter({
+  windowMs: WINDOW_MS,
+  max: 10,
+  keyGenerator: (req) => `recuperar-confirmar|${ipOf(req)}|${bodyKey('identificador')(req)}`,
+  message: 'Demasiados intentos de verificación. Intenta de nuevo en unos minutos.',
+});
 
 async function vehiculosDeCliente(pool, clienteId) {
   const result = await pool
@@ -71,7 +106,7 @@ async function datosOrdenActual(pool, vehiculoId) {
   return result.recordset[0] || null;
 }
 
-router.post('/login', asyncHandler(async (req, res) => {
+router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
   const body = req.body || {};
   const role = body.role === 'empleado' ? 'empleado' : 'cliente';
   const identificador = text(body.identificador, { required: true, max: 120, label: 'usuario' });
@@ -124,7 +159,7 @@ router.get('/me', asyncHandler(async (req, res) => {
   res.json({ perfil: session });
 }));
 
-router.post('/activar/preview', asyncHandler(async (req, res) => {
+router.post('/activar/preview', activatePreviewLimiter, asyncHandler(async (req, res) => {
   const body = req.body || {};
   const codigo = text(body.codigo, { required: true, max: 20, label: 'código de invitación' });
   const telefono = text(body.telefono, { required: true, max: 30, label: 'teléfono' });
@@ -165,7 +200,7 @@ router.post('/activar/preview', asyncHandler(async (req, res) => {
   });
 }));
 
-router.post('/activar', asyncHandler(async (req, res) => {
+router.post('/activar', activateLimiter, asyncHandler(async (req, res) => {
   const body = req.body || {};
   const codigo = text(body.codigo, { required: true, max: 20, label: 'código de invitación' });
   const telefono = text(body.telefono, { required: true, max: 30, label: 'teléfono' });
@@ -210,7 +245,7 @@ router.post('/activar', asyncHandler(async (req, res) => {
   res.json({ token, perfil, vehiculos });
 }));
 
-router.post('/recuperar', asyncHandler(async (req, res) => {
+router.post('/recuperar', recoverLimiter, asyncHandler(async (req, res) => {
   const body = req.body || {};
   const role = body.role === 'empleado' ? 'empleado' : 'cliente';
   const identificador = text(body.identificador, { required: true, max: 120, label: 'correo o teléfono' });
@@ -223,11 +258,11 @@ router.post('/recuperar', asyncHandler(async (req, res) => {
   res.json({
     ok: true,
     mensaje: 'Enviamos un código de verificación de 6 dígitos.',
-    codigoDemo: codigo,
+    ...(process.env.NODE_ENV !== 'production' ? { codigoDemo: codigo } : {}),
   });
 }));
 
-router.post('/recuperar/confirmar', asyncHandler(async (req, res) => {
+router.post('/recuperar/confirmar', confirmRecoverLimiter, asyncHandler(async (req, res) => {
   const body = req.body || {};
   const role = body.role === 'empleado' ? 'empleado' : 'cliente';
   const identificador = text(body.identificador, { required: true, max: 120, label: 'correo o teléfono' });

@@ -163,5 +163,4 @@ router.delete('/:id', asyncHandler(async (req, res) => {
 }));
 
 module.exports = router;
-module.exports.obtenerRecordatorio = obtenerRecordatorio;
 module.exports.listarRecordatorios = listarRecordatorios;

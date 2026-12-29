@@ -1,6 +1,7 @@
 const express = require('express');
 const { sql, getPool } = require('../db');
 const { asyncHandler, bad, forbidden, notFound, text, number, dateOnly, idParam, toDate, toNum } = require('../utils');
+const { hoyISO } = require('../helpers');
 const { esEmpleado, validarAccesoVehiculo } = require('../authz');
 
 const router = express.Router();
@@ -38,43 +39,43 @@ router.get('/', asyncHandler(async (req, res) => {
       .input('desde', sql.Date, toDate(desde))
       .input('hasta', sql.Date, toDate(hasta));
 
-  const itemsResult = await request().query(`
-    SELECT
-      g.Id AS id,
-      g.VehiculoId AS vehiculoId,
-      CONVERT(char(10), g.Fecha, 23) AS fecha,
-      g.Categoria AS categoria,
-      g.Descripcion AS descripcion,
-      g.Monto AS monto,
-      g.Origen AS origen,
-      v.Marca + ' ' + v.Modelo AS vehiculo,
-      v.Placa AS placa
-    ${FROM_GASTOS}
-    ORDER BY g.Fecha DESC, g.Id DESC
-  `);
-
-  const porCategoriaResult = await request().query(`
-    SELECT g.Categoria AS categoria, SUM(g.Monto) AS total
-    ${FROM_GASTOS}
-    GROUP BY g.Categoria
-    ORDER BY SUM(g.Monto) DESC
-  `);
-
-  const porMesResult = await pool
-    .request()
-    .input('vehiculoId', sql.Int, vehiculoId)
-    .input('clienteId', sql.Int, clienteId)
-    .input('desdeMes', sql.Date, toDate(addMonthsISO(hoyISO(), -5).slice(0, 8) + '01'))
-    .query(`
-      SELECT CONVERT(char(7), g.Fecha, 126) AS mes, SUM(g.Monto) AS total
-      FROM dbo.vw_Gastos g
-      INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
-      WHERE (@vehiculoId IS NULL OR g.VehiculoId = @vehiculoId)
-        AND (@clienteId IS NULL OR v.ClienteId = @clienteId)
-        AND g.Fecha >= @desdeMes
-      GROUP BY CONVERT(char(7), g.Fecha, 126)
-      ORDER BY mes
-    `);
+  const [itemsResult, porCategoriaResult, porMesResult] = await Promise.all([
+    request().query(`
+      SELECT
+        g.Id AS id,
+        g.VehiculoId AS vehiculoId,
+        CONVERT(char(10), g.Fecha, 23) AS fecha,
+        g.Categoria AS categoria,
+        g.Descripcion AS descripcion,
+        g.Monto AS monto,
+        g.Origen AS origen,
+        v.Marca + ' ' + v.Modelo AS vehiculo,
+        v.Placa AS placa
+      ${FROM_GASTOS}
+      ORDER BY g.Fecha DESC, g.Id DESC
+    `),
+    request().query(`
+      SELECT g.Categoria AS categoria, SUM(g.Monto) AS total
+      ${FROM_GASTOS}
+      GROUP BY g.Categoria
+      ORDER BY SUM(g.Monto) DESC
+    `),
+    pool
+      .request()
+      .input('vehiculoId', sql.Int, vehiculoId)
+      .input('clienteId', sql.Int, clienteId)
+      .input('desdeMes', sql.Date, toDate(addMonthsISO(hoyISO(), -5).slice(0, 8) + '01'))
+      .query(`
+        SELECT CONVERT(char(7), g.Fecha, 126) AS mes, SUM(g.Monto) AS total
+        FROM dbo.vw_Gastos g
+        INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
+        WHERE (@vehiculoId IS NULL OR g.VehiculoId = @vehiculoId)
+          AND (@clienteId IS NULL OR v.ClienteId = @clienteId)
+          AND g.Fecha >= @desdeMes
+        GROUP BY CONVERT(char(7), g.Fecha, 126)
+        ORDER BY mes
+      `),
+  ]);
 
   const items = itemsResult.recordset.map((row) => ({ ...row, monto: toNum(row.monto) }));
   const porCategoria = porCategoriaResult.recordset.map((row) => ({ categoria: row.categoria, total: toNum(row.total) }));
@@ -147,19 +148,10 @@ router.delete('/:origen/:id', asyncHandler(async (req, res) => {
   res.status(204).end();
 }));
 
-function pad(n) {
-  return String(n).padStart(2, '0');
-}
-
-function hoyISO() {
-  const d = new Date();
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 function addMonthsISO(iso, months) {
   const [y, m, d] = iso.split('-').map(Number);
   const date = new Date(Date.UTC(y, m - 1 + months, 1));
-  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(d)}`;
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
 module.exports = router;

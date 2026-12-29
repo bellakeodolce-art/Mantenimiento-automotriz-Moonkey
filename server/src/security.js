@@ -11,12 +11,21 @@ function hashPassword(value) {
 
 function verifyPassword(value, hash) {
   if (!hash) return false;
-  return hashPassword(value) === hash;
+  const expected = Buffer.from(String(hash), 'utf8');
+  const actual = Buffer.from(hashPassword(value), 'utf8');
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
 }
 
 function createToken(payload) {
+  const now = Date.now();
+  if (sessions.size > 2000) {
+    for (const [k, s] of sessions) {
+      if (now - s.createdAt > SESSION_TTL_MS) sessions.delete(k);
+    }
+  }
   const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, { ...payload, createdAt: Date.now() });
+  sessions.set(token, { ...payload, createdAt: now });
   return token;
 }
 
@@ -78,8 +87,14 @@ function createRateLimiter({ windowMs, max, keyGenerator, message }) {
 }
 
 function createResetCode(identifier) {
+  const now = Date.now();
+  if (resetCodes.size > 2000) {
+    for (const [k, entry] of resetCodes) {
+      if (entry.expiresAt < now) resetCodes.delete(k);
+    }
+  }
   const code = String(Math.floor(100000 + Math.random() * 900000));
-  resetCodes.set(String(identifier).toLowerCase(), { code, expiresAt: Date.now() + 15 * 60 * 1000 });
+  resetCodes.set(String(identifier).toLowerCase(), { code, expiresAt: now + 15 * 60 * 1000 });
   return code;
 }
 

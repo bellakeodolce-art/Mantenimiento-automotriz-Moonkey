@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, ReceiptText, Wallet, X } from 'lucide-react';
 import { api } from '../api.js';
 import { AdvisorLayout } from '../components/layouts.jsx';
-import { Badge, ErrorBox, Loading } from '../components/ui.jsx';
+import { Badge, ErrorBox, Loading, Modal } from '../components/ui.jsx';
 import { formatDate, formatMoney, formatNumber, vehiculoCorto } from '../utils.js';
 
 const METODOS = ['Efectivo', 'Transferencia', 'Tarjeta'];
@@ -19,6 +19,7 @@ export default function Billing() {
   const [pagando, setPagando] = useState(false);
   const [pagoError, setPagoError] = useState('');
   const [pagoExitoso, setPagoExitoso] = useState(null);
+  const cobroTriggerRef = useRef(null);
 
   const cargar = useCallback(async (silencioso = false) => {
     if (!silencioso) setCargando(true);
@@ -42,7 +43,8 @@ export default function Billing() {
     return (data.cuentas || []).find((c) => c.pago && c.pago.fecha === String(data.fecha || '').slice(0, 10)) || null;
   }, [data]);
 
-  const abrirCobro = (cuenta) => {
+  const abrirCobro = (cuenta, evento) => {
+    cobroTriggerRef.current = evento?.currentTarget || null;
     setCuentaCobro(cuenta);
     setMonto(String(cuenta.totalEstimado ?? ''));
     setMetodo('Efectivo');
@@ -196,7 +198,7 @@ export default function Billing() {
                         <span className="money-lg" style={{ color: c.estadoCobro === 'Pagado' ? 'var(--tertiary)' : 'var(--on-surface)' }}>{formatMoney(c.totalEstimado)}</span>
                       </div>
                       {c.estadoCobro === 'Por cobrar' ? (
-                        <button type="button" className="btn btn-primary btn-sm" onClick={() => abrirCobro(c)}>
+                        <button type="button" className="btn btn-primary btn-sm" onClick={(e) => abrirCobro(c, e)}>
                           <Wallet size={14} /> Registrar pago
                         </button>
                       ) : c.estadoCobro === 'Cotización' ? (
@@ -224,20 +226,12 @@ export default function Billing() {
           </section>
 
           {cuentaCobro ? (
-            <div
-              className="modal-backdrop"
-              role="dialog"
-              aria-modal="true"
-              aria-label={`Registrar pago ${cuentaCobro.folio}`}
-              onClick={(e) => {
-                if (e.target === e.currentTarget) cerrarCobro();
-              }}
-            >
+            <Modal labelledBy="cobro-dialog-title" onClose={cerrarCobro} returnFocusRef={cobroTriggerRef}>
               <form className="modal-sheet" onSubmit={confirmarPago} noValidate>
                 <div className="row between top">
                   <div className="stack" style={{ gap: 2 }}>
                     <span className="label muted">Registrar pago · {cuentaCobro.folio}</span>
-                    <h2 className="h2">{cuentaCobro.vehiculo?.clienteNombre || 'Cliente'}</h2>
+                    <h2 className="h2" id="cobro-dialog-title">{cuentaCobro.vehiculo?.clienteNombre || 'Cliente'}</h2>
                     <span className="body-sm muted">
                       {vehiculoCorto(cuentaCobro.vehiculo)} · {cuentaCobro.descripcionTrabajo}
                     </span>
@@ -257,7 +251,7 @@ export default function Billing() {
                     step="0.01"
                     value={monto}
                     onChange={(e) => setMonto(e.target.value)}
-                    autoFocus
+                    data-autofocus
                   />
                 </label>
                 <label className="field">
@@ -284,7 +278,7 @@ export default function Billing() {
                   </button>
                 </div>
               </form>
-            </div>
+            </Modal>
           ) : null}
         </>
       )}

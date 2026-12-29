@@ -1,5 +1,5 @@
 const express = require('express');
-const { sql, getPool } = require('../db');
+const { sql, getPool, withTransaction } = require('../db');
 const {
   asyncHandler,
   bad,
@@ -47,6 +47,7 @@ const SELECT_ORDEN = `
     CONVERT(char(10), o.CreadoEn, 23) AS fechaCreacion,
     CONVERT(char(5), o.CreadoEn, 108) AS horaCreacion,
     CONVERT(char(5), o.EntregaEstimada, 108) AS entregaEstimada,
+    CONVERT(char(10), o.EntregaEstimada, 23) AS entregaEstimadaFecha,
     v.Id AS vehiculoId,
     v.VIN AS vin,
     v.Marca AS marca,
@@ -90,6 +91,7 @@ function mapOrden(row) {
     fechaCreacion: row.fechaCreacion,
     horaCreacion: row.horaCreacion,
     entregaEstimada: row.entregaEstimada,
+    entregaEstimadaFecha: row.entregaEstimadaFecha,
     codigoAcceso: row.codigoAcceso,
     vehiculo: {
       id: row.vehiculoId,
@@ -116,44 +118,183 @@ function mapOrden(row) {
   };
 }
 
+function makeRequest(executor) {
+  return executor instanceof sql.Transaction ? new sql.Request(executor) : executor.request();
+}
+
+function mapEtapa(row) {
+  return { ...row, numeroPaso: Number(row.numeroPaso) };
+}
+
+function mapConcepto(row) {
+  return {
+    ...row,
+    monto: toNum(row.monto),
+    requerido: Boolean(row.requerido),
+    aprobado: Boolean(row.aprobado),
+  };
+}
+
+function groupByOrdenId(rows, mapper = (x) => x) {
+  const map = new Map();
+  for (const row of rows) {
+    const key = row.ordenId;
+    const { ordenId, ...rest } = row;
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(mapper(rest));
+  }
+  return map;
+}
+
+function bindIds(req, ids) {
+  ids.forEach((id, i) => req.input(`id${i}`, sql.Int, id));
+  return ids.map((_, i) => `@id${i}`).join(', ');
+}
+
+async function cargarOrdenesPorIds(pool, ids) {
+  if (!ids.length) return [];
+  const ordenesMap = new Map();
+  const CHUNK_SIZE = 500;
+
+  for (let offset = 0; offset < ids.length; offset += CHUNK_SIZE) {
+    const chunk = ids.slice(offset, offset + CHUNK_SIZE);
+    const inClause = (req) => bindIds(req, chunk);
+
+    const makeReq = () => pool.request();
+    const baseReq = makeReq();
+    const etapasReq = makeReq();
+    const conceptosReq = makeReq();
+    const inspeccionReq = makeReq();
+    const mensajesReq = makeReq();
+    const pagosReq = makeReq();
+
+    const baseList = inClause(baseReq);
+    const etapasList = inClause(etapasReq);
+    const conceptosList = inClause(conceptosReq);
+    const inspeccionList = inClause(inspeccionReq);
+    const mensajesList = inClause(mensajesReq);
+    const pagosList = inClause(pagosReq);
+
+    const [
+      baseResult,
+      etapasResult,
+      conceptosResult,
+      inspeccionResult,
+      mensajesResult,
+      pagosResult,
+    ] = await Promise.all([
+      baseReq.query(`${SELECT_ORDEN} WHERE o.Id IN (${baseList})`),
+      etapasReq.query(`
+        SELECT OrdenId AS ordenId, Id AS id, NumeroPaso AS numeroPaso, Titulo AS titulo,
+               Detalle AS detalle, Estado AS estado,
+               CONVERT(char(5), ActualizadoEn, 108) AS hora,
+               CONVERT(char(10), ActualizadoEn, 23) AS fecha
+        FROM dbo.EtapasProceso
+        WHERE OrdenId IN (${etapasList})
+        ORDER BY OrdenId ASC, NumeroPaso ASC
+      `),
+      conceptosReq.query(`
+        SELECT OrdenId AS ordenId, Id AS id, Descripcion AS descripcion, Detalle AS detalle,
+               Monto AS monto, CAST(Requerido AS BIT) AS requerido, CAST(Aprobado AS BIT) AS aprobado
+        FROM dbo.CotizacionConceptos
+        WHERE OrdenId IN (${conceptosList})
+        ORDER BY OrdenId ASC, Id ASC
+      `),
+      inspeccionReq.query(`
+        SELECT OrdenId AS ordenId, Id AS id, Grupo AS grupo, Nombre AS nombre,
+               Detalle AS detalle, Estado AS estado
+        FROM dbo.InspeccionPuntos
+        WHERE OrdenId IN (${inspeccionList})
+        ORDER BY OrdenId ASC, Id ASC
+      `),
+      mensajesReq.query(`
+        SELECT OrdenId AS ordenId, Id AS id, Emisor AS emisor, Texto AS texto,
+               CONVERT(char(5), CreadoEn, 108) AS hora,
+               CONVERT(char(10), CreadoEn, 23) AS fecha
+        FROM dbo.Mensajes
+        WHERE OrdenId IN (${mensajesList})
+        ORDER BY OrdenId ASC, CreadoEn ASC, Id ASC
+      `),
+      pagosReq.query(`
+        SELECT ordenId, id, monto, metodo, folio, fecha, hora
+        FROM (
+          SELECT OrdenId AS ordenId, Id AS id, Monto AS monto, Metodo AS metodo, Folio AS folio,
+                 CONVERT(char(10), CreadoEn, 23) AS fecha,
+                 CONVERT(char(5), CreadoEn, 108) AS hora,
+                 ROW_NUMBER() OVER (PARTITION BY OrdenId ORDER BY CreadoEn DESC, Id DESC) AS rn
+          FROM dbo.Pagos
+          WHERE OrdenId IN (${pagosList})
+        ) p
+        WHERE p.rn = 1
+      `),
+    ]);
+
+    const etapasByOrden = groupByOrdenId(etapasResult.recordset, mapEtapa);
+    const conceptosByOrden = groupByOrdenId(conceptosResult.recordset, mapConcepto);
+    const inspeccionByOrden = groupByOrdenId(inspeccionResult.recordset);
+    const mensajesByOrden = groupByOrdenId(mensajesResult.recordset);
+    const pagoByOrden = new Map();
+    for (const row of pagosResult.recordset) {
+      const { ordenId, ...rest } = row;
+      pagoByOrden.set(ordenId, mapPago(rest));
+    }
+
+    for (const base of baseResult.recordset) {
+      ordenesMap.set(base.id, {
+        ...mapOrden(base),
+        etapas: etapasByOrden.get(base.id) || [],
+        conceptos: conceptosByOrden.get(base.id) || [],
+        inspeccion: inspeccionByOrden.get(base.id) || [],
+        mensajes: mensajesByOrden.get(base.id) || [],
+        pago: pagoByOrden.get(base.id) || null,
+      });
+    }
+  }
+
+  return ids.map((id) => ordenesMap.get(id)).filter(Boolean);
+}
+
 async function obtenerOrdenCompleta(pool, id, requestFactory = null) {
-  const makeRequest = requestFactory || (() => pool.request());
-  const baseResult = await makeRequest().input('id', sql.Int, id).query(`${SELECT_ORDEN} WHERE o.Id = @id`);
+  if (!requestFactory) {
+    const [orden] = await cargarOrdenesPorIds(pool, [id]);
+    return orden || null;
+  }
+  const baseResult = await requestFactory().input('id', sql.Int, id).query(`${SELECT_ORDEN} WHERE o.Id = @id`);
   const base = baseResult.recordset[0];
   if (!base) return null;
 
-  const etapasResult = await makeRequest().input('id', sql.Int, id).query(`
+  const etapasResult = await requestFactory().input('id', sql.Int, id).query(`
     SELECT Id AS id, NumeroPaso AS numeroPaso, Titulo AS titulo, Detalle AS detalle, Estado AS estado,
            CONVERT(char(5), ActualizadoEn, 108) AS hora, CONVERT(char(10), ActualizadoEn, 23) AS fecha
     FROM dbo.EtapasProceso
     WHERE OrdenId = @id
     ORDER BY NumeroPaso ASC
   `);
-
-  const conceptosResult = await makeRequest().input('id', sql.Int, id).query(`
+  const conceptosResult = await requestFactory().input('id', sql.Int, id).query(`
     SELECT Id AS id, Descripcion AS descripcion, Detalle AS detalle, Monto AS monto,
            CAST(Requerido AS BIT) AS requerido, CAST(Aprobado AS BIT) AS aprobado
     FROM dbo.CotizacionConceptos
     WHERE OrdenId = @id
     ORDER BY Id ASC
   `);
-
-  const inspeccionResult = await makeRequest().input('id', sql.Int, id).query(`
+  const inspeccionResult = await requestFactory().input('id', sql.Int, id).query(`
     SELECT Id AS id, Grupo AS grupo, Nombre AS nombre, Detalle AS detalle, Estado AS estado
     FROM dbo.InspeccionPuntos
     WHERE OrdenId = @id
     ORDER BY Id ASC
   `);
-
-  const mensajesResult = await makeRequest().input('id', sql.Int, id).query(`
+  const mensajesResult = await requestFactory().input('id', sql.Int, id).query(`
     SELECT Id AS id, Emisor AS emisor, Texto AS texto,
            CONVERT(char(5), CreadoEn, 108) AS hora, CONVERT(char(10), CreadoEn, 23) AS fecha
     FROM dbo.Mensajes
     WHERE OrdenId = @id
     ORDER BY CreadoEn ASC, Id ASC
   `);
-
-  const pagoResult = await makeRequest().input('id', sql.Int, id).query(`
+  const pagoResult = await requestFactory().input('id', sql.Int, id).query(`
     SELECT TOP 1 Id AS id, Monto AS monto, Metodo AS metodo, Folio AS folio,
            CONVERT(char(10), CreadoEn, 23) AS fecha, CONVERT(char(5), CreadoEn, 108) AS hora
     FROM dbo.Pagos
@@ -163,13 +304,8 @@ async function obtenerOrdenCompleta(pool, id, requestFactory = null) {
 
   return {
     ...mapOrden(base),
-    etapas: etapasResult.recordset.map((e) => ({ ...e, numeroPaso: Number(e.numeroPaso) })),
-    conceptos: conceptosResult.recordset.map((c) => ({
-      ...c,
-      monto: toNum(c.monto),
-      requerido: Boolean(c.requerido),
-      aprobado: Boolean(c.aprobado),
-    })),
+    etapas: etapasResult.recordset.map(mapEtapa),
+    conceptos: conceptosResult.recordset.map(mapConcepto),
     inspeccion: inspeccionResult.recordset,
     mensajes: mensajesResult.recordset,
     pago: mapPago(pagoResult.recordset[0]),
@@ -201,25 +337,28 @@ async function listarOrdenesCompletas(pool, filters = {}) {
                o.CreadoEn DESC, o.Id DESC
     `);
   const ids = result.recordset.map((r) => r.id);
-  return Promise.all(ids.map((id) => obtenerOrdenCompleta(pool, id)));
+  return cargarOrdenesPorIds(pool, ids);
 }
 
-async function insertarEtapas(pool, ordenId, actualizando = false) {
-  const req = actualizando ? new sql.Request(actualizando) : pool.request();
-  await req.input('ordenId', sql.Int, ordenId).query(`
-    INSERT INTO dbo.EtapasProceso (OrdenId, NumeroPaso, Titulo, Detalle, Estado)
-    VALUES
-      (@ordenId, 1, N'Recepción en bahía', N'Registro de VIN, color, kilometraje inicial y envío de código al dueño.', N'Completado'),
-      (@ordenId, 2, N'Diagnóstico 4x4', N'Inspección mecánica multipunto y revisión general.', N'Activo'),
-      (@ordenId, 3, N'Reparación en curso', N'Ejecución de los trabajos autorizados por el cliente.', N'Pendiente'),
-      (@ordenId, 4, N'Calidad y entrega', N'Prueba de ruta, lavado de cortesía y aviso de liberación.', N'Pendiente')
-  `);
+async function insertarEtapas(executor, ordenId) {
+  for (const etapa of DEFAULT_ETAPAS) {
+    const estado = etapa.numero === 1 ? 'Completado' : etapa.numero === 2 ? 'Activo' : 'Pendiente';
+    await makeRequest(executor)
+      .input('ordenId', sql.Int, ordenId)
+      .input('numero', sql.Int, etapa.numero)
+      .input('titulo', sql.NVarChar(80), etapa.titulo)
+      .input('detalle', sql.NVarChar(250), etapa.detalle)
+      .input('estado', sql.NVarChar(20), estado)
+      .query(`
+        INSERT INTO dbo.EtapasProceso (OrdenId, NumeroPaso, Titulo, Detalle, Estado)
+        VALUES (@ordenId, @numero, @titulo, @detalle, @estado)
+      `);
+  }
 }
 
-async function insertarInspeccionDefaults(pool, ordenId) {
+async function insertarInspeccionDefaults(executor, ordenId) {
   for (const punto of DEFAULT_INSPECCION) {
-    await pool
-      .request()
+    await makeRequest(executor)
       .input('ordenId', sql.Int, ordenId)
       .input('grupo', sql.NVarChar(80), punto.grupo)
       .input('nombre', sql.NVarChar(120), punto.nombre)
@@ -231,13 +370,26 @@ async function insertarInspeccionDefaults(pool, ordenId) {
   }
 }
 
-async function generarFolio(pool) {
+async function generarFolio(executor) {
   for (let intento = 0; intento < 25; intento++) {
     const folio = `OS-${Math.floor(1000 + Math.random() * 9000)}`;
-    const existe = await pool.request().input('folio', sql.NVarChar(20), folio).query('SELECT 1 AS x FROM dbo.OrdenesServicio WHERE Folio = @folio');
+    const existe = await makeRequest(executor)
+      .input('folio', sql.NVarChar(20), folio)
+      .query('SELECT 1 AS x FROM dbo.OrdenesServicio WHERE Folio = @folio');
     if (!existe.recordset[0]) return folio;
   }
   return `OS-${Date.now().toString().slice(-4)}`;
+}
+
+async function generarCodigoAcceso(executor) {
+  for (let intento = 0; intento < 25; intento++) {
+    const codigo = `JEEP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const existe = await makeRequest(executor)
+      .input('codigo', sql.NVarChar(20), codigo)
+      .query('SELECT 1 AS x FROM dbo.CodigosAcceso WHERE Codigo = @codigo');
+    if (!existe.recordset[0]) return codigo;
+  }
+  return `JEEP-${Date.now().toString().slice(-4)}`;
 }
 
 function normalizarEstadoInspeccion(value) {
@@ -334,11 +486,7 @@ router.get('/ordenes', asyncHandler(async (req, res) => {
   const vehiculoId = req.query.vehiculoId ? idParam(req.query.vehiculoId, 'vehiculoId') : null;
   const activas = String(req.query.activas || '').toLowerCase() === 'true' || req.query.estado === 'activas';
   const ordenes = await listarOrdenesCompletas(pool, { q, clienteId, vehiculoId, activas });
-  if (esEmpleado(req)) {
-    res.json(ordenes);
-    return;
-  }
-  res.json(ordenes.filter((orden) => orden.vehiculo.clienteId === req.session.id));
+  res.json(ordenes);
 }));
 
 router.get('/ordenes/:id', asyncHandler(async (req, res) => {
@@ -363,49 +511,49 @@ router.post('/ordenes', requireRole('empleado'), asyncHandler(async (req, res) =
   const estadoGeneral = text(body.estadoGeneral, { max: 30, label: 'estado' }) || 'En proceso';
   const pool = await getPool();
 
-  const vehiculo = await pool
-    .request()
-    .input('id', sql.Int, vehiculoId)
-    .query('SELECT Id FROM dbo.Vehiculos WHERE Id = @id');
-  if (!vehiculo.recordset[0]) notFound('Vehículo no encontrado');
+  const ordenId = await withTransaction(pool, async (tx) => {
+    const vehiculo = await makeRequest(tx)
+      .input('id', sql.Int, vehiculoId)
+      .query('SELECT Id FROM dbo.Vehiculos WHERE Id = @id');
+    if (!vehiculo.recordset[0]) notFound('Vehículo no encontrado');
 
-  let asesorId = empleadoId;
-  if (!asesorId) {
-    const emp = await pool.request().query('SELECT TOP 1 Id FROM dbo.Empleados WHERE Activo = 1 ORDER BY Id');
-    asesorId = emp.recordset[0]?.Id ?? null;
-  }
+    let asesorId = empleadoId;
+    if (!asesorId) {
+      const emp = await makeRequest(tx).query('SELECT TOP 1 Id FROM dbo.Empleados WHERE Activo = 1 ORDER BY Id');
+      asesorId = emp.recordset[0]?.Id ?? null;
+    }
 
-  const folio = text(body.folio, { max: 20, label: 'folio' }) || (await generarFolio(pool));
-  const insert = await pool
-    .request()
-    .input('folio', sql.NVarChar(20), folio)
-    .input('vehiculoId', sql.Int, vehiculoId)
-    .input('empleadoId', sql.Int, asesorId)
-    .input('bahia', sql.NVarChar(20), bahia)
-    .input('descripcion', sql.NVarChar(250), descripcionTrabajo)
-    .input('estado', sql.NVarChar(30), estadoGeneral)
-    .input('total', sql.Decimal(12, 2), totalEstimado)
-    .input('diagnostico', sql.NVarChar(500), diagnostico)
-    .query(`
-      INSERT INTO dbo.OrdenesServicio
-        (Folio, VehiculoId, EmpleadoId, Bahia, DescripcionTrabajo, EstadoGeneral, PorcentajeAvance, TotalEstimado, CotizacionEstado, Diagnostico, EvidenciaTexto, EntregaEstimada)
-      VALUES
-        (@folio, @vehiculoId, @empleadoId, @bahia, @descripcion, @estado, 25, @total, N'Por aprobar', @diagnostico, @diagnostico, DATEADD(HOUR, 6, SYSDATETIME()));
-      SELECT CAST(SCOPE_IDENTITY() AS INT) AS id;
-    `);
-  const ordenId = insert.recordset[0].id;
+    const folio = text(body.folio, { max: 20, label: 'folio' }) || (await generarFolio(tx));
+    const insert = await makeRequest(tx)
+      .input('folio', sql.NVarChar(20), folio)
+      .input('vehiculoId', sql.Int, vehiculoId)
+      .input('empleadoId', sql.Int, asesorId)
+      .input('bahia', sql.NVarChar(20), bahia)
+      .input('descripcion', sql.NVarChar(250), descripcionTrabajo)
+      .input('estado', sql.NVarChar(30), estadoGeneral)
+      .input('total', sql.Decimal(12, 2), totalEstimado)
+      .input('diagnostico', sql.NVarChar(500), diagnostico)
+      .query(`
+        INSERT INTO dbo.OrdenesServicio
+          (Folio, VehiculoId, EmpleadoId, Bahia, DescripcionTrabajo, EstadoGeneral, PorcentajeAvance, TotalEstimado, CotizacionEstado, Diagnostico, EvidenciaTexto, EntregaEstimada)
+        VALUES
+          (@folio, @vehiculoId, @empleadoId, @bahia, @descripcion, @estado, 25, @total, N'Por aprobar', @diagnostico, @diagnostico, DATEADD(HOUR, 6, SYSDATETIME()));
+        SELECT CAST(SCOPE_IDENTITY() AS INT) AS id;
+      `);
+    const nuevoId = insert.recordset[0].id;
 
-  await insertarEtapas(pool, ordenId);
-  await pool
-    .request()
-    .input('ordenId', sql.Int, ordenId)
-    .input('descripcion', sql.NVarChar(150), descripcionTrabajo)
-    .input('monto', sql.Decimal(12, 2), totalEstimado)
-    .query(`
-      INSERT INTO dbo.CotizacionConceptos (OrdenId, Descripcion, Detalle, Monto, Requerido, Aprobado)
-      VALUES (@ordenId, @descripcion, N'Servicio estimado · Requerido', @monto, 1, 1)
-    `);
-  await insertarInspeccionDefaults(pool, ordenId);
+    await insertarEtapas(tx, nuevoId);
+    await makeRequest(tx)
+      .input('ordenId', sql.Int, nuevoId)
+      .input('descripcion', sql.NVarChar(150), descripcionTrabajo)
+      .input('monto', sql.Decimal(12, 2), totalEstimado)
+      .query(`
+        INSERT INTO dbo.CotizacionConceptos (OrdenId, Descripcion, Detalle, Monto, Requerido, Aprobado)
+        VALUES (@ordenId, @descripcion, N'Servicio estimado · Requerido', @monto, 1, 1)
+      `);
+    await insertarInspeccionDefaults(tx, nuevoId);
+    return nuevoId;
+  });
 
   res.status(201).json(await obtenerOrdenCompleta(pool, ordenId));
 }));
@@ -474,47 +622,45 @@ router.patch('/ordenes/:id/etapas/:numero', requireRole('empleado'), asyncHandle
   const actual = await obtenerOrdenCompleta(pool, id);
   if (!actual) notFound('Orden de servicio no encontrada');
 
-  await pool
-    .request()
-    .input('ordenId', sql.Int, id)
-    .input('numero', sql.Int, numero)
-    .input('estado', sql.NVarChar(20), estado)
-    .query(`
-      UPDATE dbo.EtapasProceso
-      SET Estado = @estado, ActualizadoEn = SYSDATETIME()
-      WHERE OrdenId = @ordenId AND NumeroPaso = @numero
-    `);
+  await withTransaction(pool, async (tx) => {
+    await makeRequest(tx)
+      .input('ordenId', sql.Int, id)
+      .input('numero', sql.Int, numero)
+      .input('estado', sql.NVarChar(20), estado)
+      .query(`
+        UPDATE dbo.EtapasProceso
+        SET Estado = @estado, ActualizadoEn = SYSDATETIME()
+        WHERE OrdenId = @ordenId AND NumeroPaso = @numero
+      `);
 
-  const etapasResult = await pool
-    .request()
-    .input('ordenId', sql.Int, id)
-    .query('SELECT NumeroPaso, Estado FROM dbo.EtapasProceso WHERE OrdenId = @ordenId ORDER BY NumeroPaso');
-  const etapas = etapasResult.recordset;
+    const etapasResult = await makeRequest(tx)
+      .input('ordenId', sql.Int, id)
+      .query('SELECT NumeroPaso, Estado FROM dbo.EtapasProceso WHERE OrdenId = @ordenId ORDER BY NumeroPaso');
+    const etapas = etapasResult.recordset;
 
-  if (estado === 'Completado' && numero < 4) {
-    const siguiente = etapas.find((e) => Number(e.NumeroPaso) === numero + 1);
-    if (siguiente && siguiente.Estado === 'Pendiente') {
-      await pool
-        .request()
-        .input('ordenId', sql.Int, id)
-        .input('numero', sql.Int, numero + 1)
-        .query(`UPDATE dbo.EtapasProceso SET Estado = N'Activo', ActualizadoEn = SYSDATETIME() WHERE OrdenId = @ordenId AND NumeroPaso = @numero`);
+    if (estado === 'Completado' && numero < 4) {
+      const siguiente = etapas.find((e) => Number(e.NumeroPaso) === numero + 1);
+      if (siguiente && siguiente.Estado === 'Pendiente') {
+        await makeRequest(tx)
+          .input('ordenId', sql.Int, id)
+          .input('numero', sql.Int, numero + 1)
+          .query(`UPDATE dbo.EtapasProceso SET Estado = N'Activo', ActualizadoEn = SYSDATETIME() WHERE OrdenId = @ordenId AND NumeroPaso = @numero`);
+      }
     }
-  }
 
-  const completadas = etapas.filter((e) => e.Estado === 'Completado').length;
-  let nuevoAvance = Math.round((completadas / 4) * 100);
-  if (completadas === 0) nuevoAvance = actual.porcentajeAvance;
-  let nuevoEstado = actual.estadoGeneral;
-  if (completadas === 4) nuevoEstado = actual.pago ? 'Entregado' : 'Por cobrar';
-  else if (['Cotización', 'Por aprobar'].includes(nuevoEstado) && completadas >= 2) nuevoEstado = 'En proceso';
+    const completadas = etapas.filter((e) => e.Estado === 'Completado').length;
+    let nuevoAvance = Math.round((completadas / 4) * 100);
+    if (completadas === 0) nuevoAvance = actual.porcentajeAvance;
+    let nuevoEstado = actual.estadoGeneral;
+    if (completadas === 4) nuevoEstado = actual.pago ? 'Entregado' : 'Por cobrar';
+    else if (['Cotización', 'Por aprobar'].includes(nuevoEstado) && completadas >= 2) nuevoEstado = 'En proceso';
 
-  await pool
-    .request()
-    .input('ordenId', sql.Int, id)
-    .input('avance', sql.Int, nuevoAvance)
-    .input('estado', sql.NVarChar(30), nuevoEstado)
-    .query('UPDATE dbo.OrdenesServicio SET PorcentajeAvance = @avance, EstadoGeneral = @estado WHERE Id = @ordenId');
+    await makeRequest(tx)
+      .input('ordenId', sql.Int, id)
+      .input('avance', sql.Int, nuevoAvance)
+      .input('estado', sql.NVarChar(30), nuevoEstado)
+      .query('UPDATE dbo.OrdenesServicio SET PorcentajeAvance = @avance, EstadoGeneral = @estado WHERE Id = @ordenId');
+  });
 
   res.json(await obtenerOrdenCompleta(pool, id));
 }));
@@ -538,36 +684,38 @@ router.patch('/ordenes/:id/cotizacion', asyncHandler(async (req, res) => {
     }
   }
 
-  if (Array.isArray(body.aprobados)) {
-    await pool.request().input('ordenId', sql.Int, id).query('UPDATE dbo.CotizacionConceptos SET Aprobado = 0 WHERE OrdenId = @ordenId');
-    for (const rawId of body.aprobados) {
-      const conceptoId = Number(rawId);
-      if (!Number.isInteger(conceptoId)) continue;
-      await pool
-        .request()
+  await withTransaction(pool, async (tx) => {
+    if (Array.isArray(body.aprobados)) {
+      await makeRequest(tx)
         .input('ordenId', sql.Int, id)
-        .input('conceptoId', sql.Int, conceptoId)
-        .query('UPDATE dbo.CotizacionConceptos SET Aprobado = 1 WHERE OrdenId = @ordenId AND Id = @conceptoId');
+        .query('UPDATE dbo.CotizacionConceptos SET Aprobado = CASE WHEN Requerido = 1 THEN 1 ELSE 0 END WHERE OrdenId = @ordenId');
+      for (const rawId of body.aprobados) {
+        const conceptoId = Number(rawId);
+        if (!Number.isInteger(conceptoId)) continue;
+        await makeRequest(tx)
+          .input('ordenId', sql.Int, id)
+          .input('conceptoId', sql.Int, conceptoId)
+          .query('UPDATE dbo.CotizacionConceptos SET Aprobado = 1 WHERE OrdenId = @ordenId AND Id = @conceptoId');
+      }
     }
-  }
 
-  const estadoOrden =
-    estado === 'Aprobada' && ['Cotización', 'Por aprobar', 'Sin cotización'].includes(actual.estadoGeneral)
-      ? 'En proceso'
-      : actual.estadoGeneral;
+    const estadoOrden =
+      estado === 'Aprobada' && ['Cotización', 'Por aprobar', 'Sin cotización'].includes(actual.estadoGeneral)
+        ? 'En proceso'
+        : actual.estadoGeneral;
 
-  await pool
-    .request()
-    .input('id', sql.Int, id)
-    .input('cotizacion', sql.NVarChar(20), estado)
-    .input('estadoOrden', sql.NVarChar(30), estadoOrden)
-    .query(`
-      UPDATE dbo.OrdenesServicio
-      SET CotizacionEstado = @cotizacion,
-          EstadoGeneral = @estadoOrden,
-          PorcentajeAvance = CASE WHEN @cotizacion = N'Aprobada' AND PorcentajeAvance < 25 THEN 25 ELSE PorcentajeAvance END
-      WHERE Id = @id
-    `);
+    await makeRequest(tx)
+      .input('id', sql.Int, id)
+      .input('cotizacion', sql.NVarChar(20), estado)
+      .input('estadoOrden', sql.NVarChar(30), estadoOrden)
+      .query(`
+        UPDATE dbo.OrdenesServicio
+        SET CotizacionEstado = @cotizacion,
+            EstadoGeneral = @estadoOrden,
+            PorcentajeAvance = CASE WHEN @cotizacion = N'Aprobada' AND PorcentajeAvance < 25 THEN 25 ELSE PorcentajeAvance END
+        WHERE Id = @id
+      `);
+  });
 
   res.json(await obtenerOrdenCompleta(pool, id));
 }));
@@ -658,46 +806,52 @@ router.post('/ordenes/:id/pago', requireRole('empleado'), asyncHandler(async (re
 
   const monto = number(body.monto, { min: 0.01, max: 999999999, label: 'monto' }) ?? orden.totalEstimado;
   const metodo = text(body.metodo, { max: 40, label: 'método de pago' }) || 'Efectivo';
-
   const folio = `F-${Math.floor(1000 + Math.random() * 9000)}`;
-  await pool
-    .request()
-    .input('ordenId', sql.Int, id)
-    .input('monto', sql.Decimal(12, 2), monto)
-    .input('metodo', sql.NVarChar(40), metodo)
-    .input('folio', sql.NVarChar(20), folio)
-    .query(`
-      INSERT INTO dbo.Pagos (OrdenId, Monto, Metodo, Folio)
-      VALUES (@ordenId, @monto, @metodo, @folio);
-      UPDATE dbo.OrdenesServicio
-      SET EstadoGeneral = N'Pagado', PorcentajeAvance = 100, CotizacionEstado = N'Aprobada'
-      WHERE Id = @ordenId;
-      UPDATE dbo.EtapasProceso
-      SET Estado = N'Completado', ActualizadoEn = SYSDATETIME()
-      WHERE OrdenId = @ordenId;
-    `);
 
-  await pool
-    .request()
-    .input('vehiculoId', sql.Int, orden.vehiculo.id)
-    .input('descripcion', sql.NVarChar(500), orden.descripcionTrabajo)
-    .input('taller', sql.NVarChar(100), orden.asesor ? `Asesor: ${orden.asesor.nombre}` : 'Jeep Service')
-    .input('km', sql.Int, orden.vehiculo.kilometrajeActual)
-    .input('costo', sql.Decimal(12, 2), monto)
-    .query(`
-      IF NOT EXISTS (
-        SELECT 1 FROM dbo.Reparaciones
-        WHERE VehiculoId = @vehiculoId AND Descripcion = @descripcion AND Fecha = CAST(SYSDATETIME() AS DATE)
-      )
-      INSERT INTO dbo.Reparaciones (VehiculoId, Fecha, Descripcion, Taller, Kilometraje, Costo)
-      VALUES (@vehiculoId, CAST(SYSDATETIME() AS DATE), @descripcion, @taller, @km, @costo)
-    `);
+  await withTransaction(pool, async (tx) => {
+    const pagoExistente = await makeRequest(tx)
+      .input('ordenId', sql.Int, id)
+      .query('SELECT TOP 1 1 AS x FROM dbo.Pagos WHERE OrdenId = @ordenId');
+    if (pagoExistente.recordset[0]) conflict('La orden de servicio ya tiene un pago registrado');
+
+    await makeRequest(tx)
+      .input('ordenId', sql.Int, id)
+      .input('monto', sql.Decimal(12, 2), monto)
+      .input('metodo', sql.NVarChar(40), metodo)
+      .input('folio', sql.NVarChar(20), folio)
+      .query(`
+        INSERT INTO dbo.Pagos (OrdenId, Monto, Metodo, Folio)
+        VALUES (@ordenId, @monto, @metodo, @folio);
+        UPDATE dbo.OrdenesServicio
+        SET EstadoGeneral = N'Pagado', PorcentajeAvance = 100, CotizacionEstado = N'Aprobada'
+        WHERE Id = @ordenId;
+        UPDATE dbo.EtapasProceso
+        SET Estado = N'Completado', ActualizadoEn = SYSDATETIME()
+        WHERE OrdenId = @ordenId;
+      `);
+
+    await makeRequest(tx)
+      .input('vehiculoId', sql.Int, orden.vehiculo.id)
+      .input('descripcion', sql.NVarChar(500), orden.descripcionTrabajo)
+      .input('taller', sql.NVarChar(100), orden.asesor ? `Asesor: ${orden.asesor.nombre}` : 'Jeep Service')
+      .input('km', sql.Int, orden.vehiculo.kilometrajeActual)
+      .input('costo', sql.Decimal(12, 2), monto)
+      .query(`
+        IF NOT EXISTS (
+          SELECT 1 FROM dbo.Reparaciones
+          WHERE VehiculoId = @vehiculoId AND Descripcion = @descripcion AND Fecha = CAST(SYSDATETIME() AS DATE)
+        )
+        INSERT INTO dbo.Reparaciones (VehiculoId, Fecha, Descripcion, Taller, Kilometraje, Costo)
+        VALUES (@vehiculoId, CAST(SYSDATETIME() AS DATE), @descripcion, @taller, @km, @costo)
+      `);
+  });
 
   res.json(await obtenerOrdenCompleta(pool, id));
 }));
 
 module.exports = router;
 module.exports.obtenerOrdenCompleta = obtenerOrdenCompleta;
-module.exports.listarOrdenesCompletas = listarOrdenesCompletas;
-module.exports.DEFAULT_ETAPAS = DEFAULT_ETAPAS;
-module.exports.DEFAULT_INSPECCION = DEFAULT_INSPECCION;
+module.exports.insertarEtapas = insertarEtapas;
+module.exports.insertarInspeccionDefaults = insertarInspeccionDefaults;
+module.exports.generarFolio = generarFolio;
+module.exports.generarCodigoAcceso = generarCodigoAcceso;

@@ -36,4 +36,21 @@ function getPool() {
   return poolPromise;
 }
 
-module.exports = { sql, config, buildConfig, getPool };
+async function withTransaction(pool, fn) {
+  const tx = new sql.Transaction(pool);
+  await tx.begin();
+  try {
+    const result = await fn(tx);
+    await tx.commit();
+    return result;
+  } catch (err) {
+    try {
+      await tx.rollback();
+    } catch {
+      // la transacción ya fue revertida por el motor
+    }
+    throw err;
+  }
+}
+
+module.exports = { sql, config, buildConfig, getPool, withTransaction };

@@ -1,6 +1,5 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft,
   Car,
   ClipboardList,
   Droplet,
@@ -171,25 +170,5 @@ export function AdvisorLayout({ children, rolePill = true, headerAction = true, 
         </NavLink>
       </nav>
     </div>
-  );
-}
-
-export function SimpleHeader({ title, subtitle, backTo, icon, right }) {
-  const navigate = useNavigate();
-  return (
-    <header className="top-header plain">
-      <div className="header-row">
-        <div className="brand">
-          <button type="button" className="icon-btn sm" aria-label="Volver" onClick={() => (backTo ? navigate(backTo) : navigate(-1))}>
-            <ArrowLeft size={16} />
-          </button>
-          <div className="grow">
-            <p className="brand-title small">{title}</p>
-            {subtitle ? <p className="brand-sub">{subtitle}</p> : null}
-          </div>
-        </div>
-        {right || (icon ? <div className="brand-icon">{icon}</div> : null)}
-      </div>
-    </header>
   );
 }

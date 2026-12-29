@@ -1,9 +1,15 @@
 const express = require('express');
-const { sql, getPool } = require('../db');
-const { asyncHandler, bad, forbidden, notFound, text, number, idParam, toNum } = require('../utils');
+const { sql, getPool, withTransaction } = require('../db');
+const { asyncHandler, forbidden, notFound, text, number, idParam, toNum } = require('../utils');
 const { requireRole } = require('../security');
 const { esEmpleado } = require('../authz');
-const { obtenerOrdenCompleta } = require('./taller');
+const {
+  obtenerOrdenCompleta,
+  insertarEtapas,
+  insertarInspeccionDefaults,
+  generarFolio,
+  generarCodigoAcceso,
+} = require('./taller');
 
 const router = express.Router();
 
@@ -102,28 +108,6 @@ router.get('/:id', asyncHandler(async (req, res) => {
   res.json(vehiculo);
 }));
 
-async function codigoUnico(tx) {
-  for (let intento = 0; intento < 25; intento++) {
-    const codigo = `JEEP-${Math.floor(1000 + Math.random() * 9000)}`;
-    const existe = await new sql.Request(tx)
-      .input('codigo', sql.NVarChar(20), codigo)
-      .query('SELECT 1 AS x FROM dbo.CodigosAcceso WHERE Codigo = @codigo');
-    if (!existe.recordset[0]) return codigo;
-  }
-  return `JEEP-${Date.now().toString().slice(-4)}`;
-}
-
-async function folioUnico(tx) {
-  for (let intento = 0; intento < 25; intento++) {
-    const folio = `OS-${Math.floor(1000 + Math.random() * 9000)}`;
-    const existe = await new sql.Request(tx)
-      .input('folio', sql.NVarChar(20), folio)
-      .query('SELECT 1 AS x FROM dbo.OrdenesServicio WHERE Folio = @folio');
-    if (!existe.recordset[0]) return folio;
-  }
-  return `OS-${Date.now().toString().slice(-4)}`;
-}
-
 router.post('/alta-taller', requireRole('empleado'), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const nombreDueno = text(body.nombreDueno, { required: true, max: 120, label: 'nombre del dueño' });
@@ -143,16 +127,14 @@ router.post('/alta-taller', requireRole('empleado'), asyncHandler(async (req, re
   const totalEstimado = number(body.totalEstimado, { min: 0, max: 999999999, label: 'total estimado' }) ?? 0;
 
   const pool = await getPool();
-  const tx = new sql.Transaction(pool);
-  await tx.begin();
-  try {
+  const resultado = await withTransaction(pool, async (tx) => {
     let empleadoId = req.session.id;
     if (!empleadoId) {
       const emp = await new sql.Request(tx).query('SELECT TOP 1 Id FROM dbo.Empleados WHERE Activo = 1 ORDER BY Id');
       empleadoId = emp.recordset[0]?.Id ?? null;
     }
 
-    let clienteResult = await new sql.Request(tx)
+    const clienteResult = await new sql.Request(tx)
       .input('telefono', sql.NVarChar(30), telefono)
       .query('SELECT Id, NombreCompleto FROM dbo.Clientes WHERE Telefono = @telefono');
     let clienteId;
@@ -194,7 +176,7 @@ router.post('/alta-taller', requireRole('empleado'), asyncHandler(async (req, re
       `);
     const vehiculoId = nuevoVehiculo.recordset[0].id;
 
-    const codigo = await codigoUnico(tx);
+    const codigo = await generarCodigoAcceso(tx);
     await new sql.Request(tx)
       .input('vehiculoId', sql.Int, vehiculoId)
       .input('clienteId', sql.Int, clienteId)
@@ -205,7 +187,7 @@ router.post('/alta-taller', requireRole('empleado'), asyncHandler(async (req, re
         VALUES (@vehiculoId, @clienteId, @codigo, @canalEnvio, DATEADD(DAY, 7, SYSDATETIME()))
       `);
 
-    const folio = await folioUnico(tx);
+    const folio = await generarFolio(tx);
     const nuevaOrden = await new sql.Request(tx)
       .input('folio', sql.NVarChar(20), folio)
       .input('vehiculoId', sql.Int, vehiculoId)
@@ -222,14 +204,7 @@ router.post('/alta-taller', requireRole('empleado'), asyncHandler(async (req, re
       `);
     const ordenId = nuevaOrden.recordset[0].id;
 
-    await new sql.Request(tx).input('ordenId', sql.Int, ordenId).query(`
-      INSERT INTO dbo.EtapasProceso (OrdenId, NumeroPaso, Titulo, Detalle, Estado)
-      VALUES
-        (@ordenId, 1, N'Recepción en bahía', N'Registro de VIN, color, kilometraje inicial y envío de código al dueño.', N'Completado'),
-        (@ordenId, 2, N'Diagnóstico 4x4', N'Inspección mecánica multipunto y revisión general.', N'Activo'),
-        (@ordenId, 3, N'Reparación en curso', N'Ejecución de los trabajos autorizados por el cliente.', N'Pendiente'),
-        (@ordenId, 4, N'Calidad y entrega', N'Prueba de ruta, lavado de cortesía y aviso de liberación.', N'Pendiente')
-    `);
+    await insertarEtapas(tx, ordenId);
     await new sql.Request(tx)
       .input('ordenId', sql.Int, ordenId)
       .input('descripcion', sql.NVarChar(150), descripcionTrabajo)
@@ -238,47 +213,26 @@ router.post('/alta-taller', requireRole('empleado'), asyncHandler(async (req, re
         INSERT INTO dbo.CotizacionConceptos (OrdenId, Descripcion, Detalle, Monto, Requerido, Aprobado)
         VALUES (@ordenId, @descripcion, N'Servicio estimado · Requerido', @monto, 1, 1)
       `);
-    for (const punto of [
-      { grupo: 'Tren motriz 4x4', nombre: 'Diferenciales Dana 30 / 35', detalle: 'Aceite 75W-140 degradado' },
-      { grupo: 'Tren motriz 4x4', nombre: 'Transferencia NP231 4x4', detalle: 'Nivel ATF y retenes sin fugas' },
-      { grupo: 'Tren motriz 4x4', nombre: 'Crucetas y flecha cardán', detalle: 'Requiere engrase preventivo' },
-      { grupo: 'Suspensión, winch y frenos', nombre: 'Kit Suspensión Lift 3.5"', detalle: 'Amortiguadores Bilstein firmes' },
-      { grupo: 'Suspensión, winch y frenos', nombre: 'Winch delantero y cable', detalle: 'Holgura leve en enrollado' },
-      { grupo: 'Suspensión, winch y frenos', nombre: 'Frenos y llantas All-Terrain', detalle: 'Balatas al 75% · Presión 35 PSI' },
-    ]) {
-      await new sql.Request(tx)
-        .input('ordenId', sql.Int, ordenId)
-        .input('grupo', sql.NVarChar(80), punto.grupo)
-        .input('nombre', sql.NVarChar(120), punto.nombre)
-        .input('detalle', sql.NVarChar(250), punto.detalle)
-        .query(`
-          INSERT INTO dbo.InspeccionPuntos (OrdenId, Grupo, Nombre, Detalle, Estado)
-          VALUES (@ordenId, @grupo, @nombre, @detalle, N'Optimo')
-        `);
-    }
+    await insertarInspeccionDefaults(tx, ordenId);
 
-    await tx.commit();
-    const vehiculo = await obtenerVehiculo(pool, vehiculoId);
-    const orden = await obtenerOrdenCompleta(pool, ordenId);
-    res.status(201).json({
-      codigoGenerado: codigo,
-      folioOrden: folio,
-      vehiculoId,
-      clienteId,
-      clienteNombre,
-      telefonoDestino: telefono,
-      canalEnvio,
-      vehiculo,
-      orden,
-    });
-  } catch (err) {
-    try {
-      await tx.rollback();
-    } catch {
-      // sin acción
-    }
-    throw err;
-  }
+    return { codigo, folio, vehiculoId, clienteId, clienteNombre, ordenId };
+  });
+
+  const [vehiculo, orden] = await Promise.all([
+    obtenerVehiculo(pool, resultado.vehiculoId),
+    obtenerOrdenCompleta(pool, resultado.ordenId),
+  ]);
+  res.status(201).json({
+    codigoGenerado: resultado.codigo,
+    folioOrden: resultado.folio,
+    vehiculoId: resultado.vehiculoId,
+    clienteId: resultado.clienteId,
+    clienteNombre: resultado.clienteNombre,
+    telefonoDestino: telefono,
+    canalEnvio,
+    vehiculo,
+    orden,
+  });
 }));
 
 router.post('/', requireRole('empleado'), asyncHandler(async (req, res) => {
@@ -345,4 +299,3 @@ router.delete('/:id', requireRole('empleado'), asyncHandler(async (req, res) => 
 }));
 
 module.exports = router;
-module.exports.obtenerVehiculo = obtenerVehiculo;

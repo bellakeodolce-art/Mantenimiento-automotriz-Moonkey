@@ -15,10 +15,35 @@ export function formatDate(iso, { withYear = true } = {}) {
   return withYear ? `${day} ${month} ${date.getFullYear()}` : `${day} ${month}`;
 }
 
-export function todayISO() {
-  const d = new Date();
+function toISO(date) {
   const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+export function todayISO() {
+  return toISO(new Date());
+}
+
+function siguienteISO(iso) {
+  const date = parseISODate(iso);
+  if (!date) return null;
+  date.setDate(date.getDate() + 1);
+  return toISO(date);
+}
+
+// entregaEstimada: "HH:MM"; entregaEstimadaFecha: "YYYY-MM-DD" (si viene).
+// Sin fecha se muestra solo la hora; sin hora, que está por confirmar.
+export function formatoEntregaEstimada(orden, hoy = todayISO()) {
+  const hora = String(orden?.entregaEstimada || '').trim().slice(0, 5);
+  if (!/^\d{2}:\d{2}$/.test(hora)) return 'Por confirmar';
+  const fecha = String(orden?.entregaEstimadaFecha || '').slice(0, 10);
+  if (fecha === hoy) return `Hoy · ${hora} h`;
+  if (fecha === siguienteISO(hoy)) return `Mañana · ${hora} h`;
+  if (fecha) {
+    const fechaFmt = formatDate(fecha);
+    if (fechaFmt !== '—') return `${fechaFmt} · ${hora} h`;
+  }
+  return `${hora} h`;
 }
 
 export function formatNumber(value) {
@@ -58,8 +83,7 @@ export function estadoAceiteVisual(aceite, kmActual) {
   const ultimo = Number(aceite.kilometraje || 0);
   const proximo = aceite.proximoKilometraje !== null && aceite.proximoKilometraje !== undefined ? Number(aceite.proximoKilometraje) : null;
   if (proximo === null) {
-    const restante = null;
-    return { estado: 'sin-datos', porcentaje: 0, restante, texto: 'Sin próximo kilometraje' };
+    return { estado: 'sin-datos', porcentaje: 0, restante: null, texto: 'Sin próximo kilometraje' };
   }
   const restante = proximo - actual;
   const intervalo = Math.max(1, proximo - ultimo);

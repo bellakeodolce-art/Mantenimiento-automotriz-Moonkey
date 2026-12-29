@@ -6,6 +6,16 @@ Aplicación full stack de mantenimiento automotriz con estética editorial "Jeep
 Frontend React/Vite (puerto 5173)  ──/api──▶  API Express (puerto 4000)  ──▶  SQL Server Express (Trusted Connection)
 ```
 
+## Capturas
+
+| Login | Inicio del dueño |
+|---|---|
+| ![Login](docs/screenshots/login.png) | ![Inicio](docs/screenshots/inicio.png) |
+
+| Proceso en taller | Panel del asesor | Cobros |
+|---|---|---|
+| ![Proceso](docs/screenshots/proceso.png) | ![Panel del asesor](docs/screenshots/asesor-panel.png) | ![Cobros](docs/screenshots/asesor-cobros.png) |
+
 ## Estructura
 
 ```
@@ -17,13 +27,16 @@ client/                     Frontend Vite + React + React Router + lucide-react
     styles.css              Tokens y estilos Jeep Service
     pages/                  16 pantallas (dueño, asesor y acceso)
     components/             Layouts y UI compartida
-  test/                     Pruebas unitarias (node:test) de helpers del frontend
+  e2e/                    Smoke test E2E + accesibilidad (Playwright)
+  test/                   Pruebas unitarias (node:test) de helpers del frontend
 server/                     API Express + SQL Server
   test/                     Pruebas unitarias (node:test) de seguridad, authz y validadores
   src/
+    db.js                   Conexión SQL Server + helper withTransaction
     index.js                Servidor, CORS con allowlist, manejo de errores
-    security.js             Hash de contraseñas/PIN, sesiones con TTL, rate limiting y requireAuth/requireRole
+    security.js             Hash/timingSafeEqual, sesiones con TTL, rate limiting y requireAuth/requireRole
     authz.js                Validación de pertenencia de vehículos y órdenes
+    helpers.js              Cálculo compartido de estados (recordatorios y aceites)
     routes/
       auth.js               Login, logout, me, activación con código, recuperación
       vehiculos.js          CRUD de vehículos + alta-taller (crea cliente, vehículo, código y orden)
@@ -102,7 +115,7 @@ La conexión a SQL Server usa autenticación integrada de Windows (`Trusted_Conn
 | Asesora | `EMP-017` o `sofia.torres@jeep.com` | `1234` |
 | Código de activación demo | `JEEP-8492` + teléfono `+52 55 4189 2210` | — |
 
-Datos demo: vehículos Jeep Cherokee XJ 4x4 1992 (`XJ-92-4X4`), Wrangler Rubicon 2023 (`JEP-804-B`) y Grand Cherokee L (`JEP-903-C`); órdenes `OS-8841` (En proceso, 65%, Por aprobar), `OS-8845` (Cotización, 20%, Sin cotización) y `OS-8839` (Pagado, folio `F-1042`). `db:seed:demo` es idempotente: crea lo que falte y reabre el código `JEEP-8492` por 7 días; no revierte cambios manuales ya guardados en órdenes, pagos o contraseñas.
+Datos demo: vehículos Jeep Cherokee XJ 4x4 1992 (`XJ-92-4X4`), Wrangler Rubicon 2023 (`JEP-804-B`) y Grand Cherokee L (`JEP-903-C`); órdenes `OS-8841` (En proceso, 65%, Por aprobar), `OS-8845` (Cotización, 20%, Sin cotización) y `OS-8839` (Pagado, folio `F-1042`). `db:seed:demo` es idempotente: crea lo que falte y reabre el código `JEEP-8492` por 7 días sin revertir cambios manuales. Para restaurar por completo el estado demo (credenciales/PIN, vehículos, órdenes, etapas, conceptos, inspecciones, mensajes, pagos e historial de los 3 vehículos demo): `npm run db:seed:demo:restore` (no toca datos de otros clientes/vehículos).
 
 ## Rutas del frontend
 
@@ -143,6 +156,8 @@ Base: `http://localhost:4000/api`. JSON en `camelCase`, fechas `YYYY-MM-DD`, mon
 - Rate limiting en memoria por IP + usuario/teléfono en `/auth/login` (15 intentos/15 min), `/auth/recuperar` (8/15 min), `/auth/recuperar/confirmar` (10/15 min), `/auth/activar` (15/15 min) y `/auth/activar/preview` (20/15 min); al excederlo responde 429 con `Retry-After`.
 - CORS solo permite los orígenes definidos en `CORS_ORIGINS`.
 - Los errores 500 devuelven un mensaje genérico; el detalle se registra solo en la consola del servidor.
+- La orden incluye `entregaEstimada` (`HH:MM`) y `entregaEstimadaFecha` (`YYYY-MM-DD`); la UI muestra «Hoy/Mañana · HH:MM h» u «<fecha> · HH:MM h» según corresponda.
+- El modal de cobros atrapa el foco (Tab/Shift+Tab cíclico), se cierra con Escape, bloquea el scroll del fondo y devuelve el foco al botón que lo abrió.
 
 ### Endpoints
 
@@ -223,12 +238,19 @@ Pruebas unitarias incluidas en el repo (no requieren SQL Server):
 
 ```powershell
 cd server; npm test   # seguridad, rate limiting, authz y validadores (17 pruebas)
-cd client; npm test   # helpers de formato, estados y totales (7 pruebas)
+cd client; npm test   # helpers de formato, estados y totales (8 pruebas)
+```
+
+E2E con navegador (Edge/Chrome del sistema vía `playwright-core`, ya en el repo), con backend y frontend en ejecución:
+
+```powershell
+cd client; npm run test:e2e   # guards, rutas dueño/asesor y modal accesible en viewport 390x844
 ```
 
 Validado con backend + SQL Server locales:
 
-- `npm test` en `server/` y `client/`: 24 pruebas aprobadas, 0 fallidas.
+- `npm test` en `server/` y `client/`: 25 pruebas aprobadas, 0 fallidas.
+- `npm run test:e2e` en `client/` (`client/e2e/smoke.mjs`): guards, 18 rutas dueño/asesor, páginas públicas y modal de cobros accesible (foco inicial, Tab cíclico, Escape y restauración de foco/scroll).
 - `npm run build` en `client/` (Vite 6 + React Router 7) sin errores.
 - Smoke test de todas las rutas de dueño y asesor en viewport 390×844 con Edge/Playwright: sin errores de consola, guards y navegación correctos.
 - Flujos E2E en navegador: alta de gasto, aprobación de cotización, chat, cambio de aceite, completar recordatorio, registro de pago, inspección, alta de vehículo, activación de cliente nuevo con su código y páginas públicas.
@@ -245,10 +267,18 @@ $login = Invoke-RestMethod -Method Post http://localhost:4000/api/auth/login -Co
 Invoke-RestMethod http://localhost:4000/api/taller/panel -Headers @{ 'x-auth-token' = $login.token }
 ```
 
+## Despliegue
+
+- **Backend**: `cd server && npm ci --omit=dev && npm start` con `NODE_ENV=production`, `AUTH_SECRET` largo y aleatorio, `CORS_ORIGINS` con el dominio real y acceso de Windows/SQL Server al motor. La conexión usa `msnodesqlv8` y autenticación integrada; el servidor necesita el ODBC Driver 18 y un usuario de Windows con permisos sobre la base.
+- **Frontend**: `cd client && npm ci && npm run build` y publicar `client/dist` en un servidor estático (Nginx, IIS, etc.). El cliente llama a `/api` en el mismo origen, así que configura un proxy inverso `/api/* -> http://localhost:4000/api/*` con HTTPS.
+- **CI**: `.github/workflows/ci.yml` ejecuta `npm ci` + `npm test` en backend (Windows) y `npm ci` + `npm test` + `npm run build` en frontend (Linux) en cada push a `main` y pull request.
+- **Entorno limpio**: consulta [docs/ENTORNO_LIMPIO.md](docs/ENTORNO_LIMPIO.md) para desplegar desde cero en Windows.
+- **Escalado**: las sesiones, códigos de recuperación y contadores de rate limiting viven en memoria; en despliegues multi-instancia conviene moverlos a un almacén compartido (Redis/SQL).
+
 ## Solución de problemas
 
 - **La API no conecta a SQL Server**: verifica que el servicio `SQL Server (SQLEXPRESS)` esté iniciado, que exista la base `MantenimientoAutomotriz` (`npm run db:init`) y que el ODBC Driver 18 esté instalado.
 - **Error 401 en el frontend**: la sesión expiró o el backend se reinició (las sesiones viven en memoria); vuelve a iniciar sesión.
 - **Error de CORS**: agrega el origen del frontend a `CORS_ORIGINS` en `server/.env` y reinicia el backend.
 - **Puerto ocupado**: cambia `PORT` en `server/.env` y el proxy de `client/vite.config.js` si corresponde.
-- **Código de activación usado/expirado**: ejecuta `cd server && npm run db:seed:demo` para reabrir `JEEP-8492` por 7 días.
+- **Código de activación usado/expirado o demo alterada**: ejecuta `cd server && npm run db:seed:demo` para reabrir `JEEP-8492`, o `npm run db:seed:demo:restore` para restaurar la demo completa.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   formatDate,
   todayISO,
+  formatoEntregaEstimada,
   formatNumber,
   formatKm,
   formatMoney,
@@ -22,6 +23,18 @@ test('formatDate y todayISO', () => {
   assert.equal(formatDate('2026-01-05', { withYear: false }), '05 ene');
   assert.equal(formatDate(null), '—');
   assert.match(todayISO(), /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('formatoEntregaEstimada distingue hoy, mañana y otra fecha', () => {
+  const hoy = '2026-12-29';
+  assert.equal(formatoEntregaEstimada({ entregaEstimada: '17:30', entregaEstimadaFecha: '2026-12-29' }, hoy), 'Hoy · 17:30 h');
+  assert.equal(formatoEntregaEstimada({ entregaEstimada: '09:00', entregaEstimadaFecha: '2026-12-30' }, hoy), 'Mañana · 09:00 h');
+  assert.equal(formatoEntregaEstimada({ entregaEstimada: '09:00', entregaEstimadaFecha: '2027-01-05' }, hoy), '05 ene 2027 · 09:00 h');
+  assert.equal(formatoEntregaEstimada({ entregaEstimada: '17:30' }, hoy), '17:30 h');
+  assert.equal(formatoEntregaEstimada({ entregaEstimada: '17:30:00' }, hoy), '17:30 h');
+  assert.equal(formatoEntregaEstimada({ entregaEstimada: '17:30', entregaEstimadaFecha: 'fecha-mala' }, hoy), '17:30 h');
+  assert.equal(formatoEntregaEstimada({}, hoy), 'Por confirmar');
+  assert.equal(formatoEntregaEstimada(null, hoy), 'Por confirmar');
 });
 
 test('formatos numéricos y de moneda', () => {

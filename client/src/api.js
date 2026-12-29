@@ -46,7 +46,3 @@ export async function api(path, options = {}) {
   }
   return data;
 }
-
-export function useApi() {
-  return api;
-}

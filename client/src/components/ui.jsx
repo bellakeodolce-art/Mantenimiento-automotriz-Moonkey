@@ -1,4 +1,86 @@
+import { useEffect, useRef } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusablesIn(container) {
+  return [...container.querySelectorAll(FOCUSABLE_SELECTOR)].filter((el) => el.getClientRects().length > 0);
+}
+
+// Atrapa el foco dentro del diálogo, bloquea el scroll del fondo, cierra con
+// Escape y devuelve el foco al elemento que abrió el modal al cerrarlo.
+function useFocusTrap(ref, { onClose, returnFocusRef } = {}) {
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  useEffect(() => {
+    const container = ref.current;
+    if (!container) return undefined;
+    const previousActive = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    if (!container.contains(document.activeElement)) {
+      const initial = container.querySelector('[data-autofocus]') || focusablesIn(container)[0];
+      initial?.focus();
+    }
+
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseRef.current?.();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = focusablesIn(container);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!container.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.body.style.overflow = previousOverflow;
+      const trigger = returnFocusRef?.current || previousActive;
+      if (trigger && document.contains(trigger) && typeof trigger.focus === 'function') {
+        trigger.focus();
+      }
+    };
+  }, [ref, returnFocusRef]);
+}
+
+export function Modal({ labelledBy, onClose, returnFocusRef, children }) {
+  const ref = useRef(null);
+  useFocusTrap(ref, { onClose, returnFocusRef });
+  return (
+    <div
+      ref={ref}
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={labelledBy}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose?.();
+      }}
+    >
+      {children}
+    </div>
+  );
+}
 
 export function Ring({ value, label, size = 56, stroke = 4.5, color = '#FFFFFF', track = 'rgba(255,255,255,0.16)' }) {
   const radius = (size - stroke) / 2;
@@ -64,28 +146,6 @@ export function SuccessBox({ title, children }) {
         {title ? <span className="toast-title">{title}</span> : null}
         {children ? <span className="toast-sub">{children}</span> : null}
       </div>
-    </div>
-  );
-}
-
-export function EmptyState({ icon, title, text }) {
-  return (
-    <div className="card flat" style={{ alignItems: 'center', textAlign: 'center', padding: '24px 16px' }}>
-      <div className="brand-icon outline" style={{ width: 44, height: 44, flexBasis: 44 }}>
-        {icon}
-      </div>
-      <p className="title">{title}</p>
-      {text ? <p className="body-sm muted">{text}</p> : null}
-    </div>
-  );
-}
-
-export function SkeletonList({ count = 3 }) {
-  return (
-    <div className="stack md">
-      {Array.from({ length: count }).map((_, i) => (
-        <div className="skeleton" key={i} />
-      ))}
     </div>
   );
 }

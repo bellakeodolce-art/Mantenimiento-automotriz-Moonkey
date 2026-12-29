@@ -14,7 +14,7 @@ import {
 import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Badge, ErrorBox, Loading, Ring } from '../components/ui.jsx';
-import { formatMoney, tonoOrden } from '../utils.js';
+import { formatMoney, formatoEntregaEstimada, tonoOrden } from '../utils.js';
 
 function iconoEtapa(estado) {
   if (estado === 'Completado') return <Check size={17} />;
@@ -95,8 +95,8 @@ export default function Process() {
                   </div>
                 </div>
                 <div className="stack" style={{ gap: 1, textAlign: 'right' }}>
-                  <span className="mono-md">{orden.entregaEstimada || '17:30'}</span>
-                  <span className="label-sm muted">Asesor: {orden.asesor?.nombre || 'Carlos Méndez'}</span>
+                  <span className="mono-md">{formatoEntregaEstimada(orden)}</span>
+                  <span className="label-sm muted">Entrega estimada · Asesor: {orden.asesor?.nombre || 'Carlos Méndez'}</span>
                 </div>
               </div>
             </article>

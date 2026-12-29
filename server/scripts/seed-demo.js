@@ -2,6 +2,12 @@ require('dotenv').config({ quiet: true });
 const { sql, getPool } = require('../src/db');
 const { hashPassword } = require('../src/security');
 
+// Por defecto el seed es idempotente y no revierte cambios manuales.
+// Con --restore además restaura credenciales/PIN, vehículos, historial
+// de los 3 vehículos demo, órdenes, etapas, conceptos, inspecciones,
+// mensajes y pagos (no toca datos de otros clientes/vehículos).
+const RESTORE = process.argv.includes('--restore');
+
 function isoDateFromNow(days) {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -9,10 +15,10 @@ function isoDateFromNow(days) {
 }
 
 function dateTimeFromNow(days, hours, minutes = 0) {
+  // DATETIME2 guarda la hora "de pared" del seed; construir el Date con
+  // componentes UTC evita el desfase por zona horaria al persistir.
   const d = new Date();
-  d.setDate(d.getDate() + days);
-  d.setHours(hours, minutes, 0, 0);
-  return d;
+  return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate() + days, hours, minutes));
 }
 
 function fixedDate(iso) {
@@ -24,7 +30,25 @@ async function ensureEmpleado(pool, { codigo, nombre, sucursal, correo, pin }) {
     .request()
     .input('codigo', sql.NVarChar(20), codigo)
     .query('SELECT Id FROM dbo.Empleados WHERE CodigoEmpleado = @codigo');
-  if (existe.recordset[0]) return existe.recordset[0].Id;
+  if (existe.recordset[0]) {
+    const id = existe.recordset[0].Id;
+    if (RESTORE) {
+      await pool
+        .request()
+        .input('id', sql.Int, id)
+        .input('nombre', sql.NVarChar(120), nombre)
+        .input('sucursal', sql.NVarChar(80), sucursal)
+        .input('correo', sql.NVarChar(120), correo)
+        .input('pinHash', sql.NVarChar(256), hashPassword(pin))
+        .query(`
+          UPDATE dbo.Empleados
+          SET NombreCompleto = @nombre, Sucursal = @sucursal, Correo = @correo,
+              PinHash = @pinHash, Activo = 1
+          WHERE Id = @id
+        `);
+    }
+    return id;
+  }
   const insert = await pool
     .request()
     .input('codigo', sql.NVarChar(20), codigo)
@@ -45,7 +69,23 @@ async function ensureCliente(pool, { nombre, telefono, correo, password }) {
     .request()
     .input('telefono', sql.NVarChar(30), telefono)
     .query('SELECT Id, PasswordHash FROM dbo.Clientes WHERE Telefono = @telefono');
-  if (existe.recordset[0]) return existe.recordset[0].Id;
+  if (existe.recordset[0]) {
+    const id = existe.recordset[0].Id;
+    if (RESTORE) {
+      await pool
+        .request()
+        .input('id', sql.Int, id)
+        .input('nombre', sql.NVarChar(120), nombre)
+        .input('correo', sql.NVarChar(120), correo)
+        .input('hash', sql.NVarChar(256), hashPassword(password))
+        .query(`
+          UPDATE dbo.Clientes
+          SET NombreCompleto = @nombre, Correo = @correo, PasswordHash = @hash, CuentaActiva = 1
+          WHERE Id = @id
+        `);
+    }
+    return id;
+  }
   const insert = await pool
     .request()
     .input('nombre', sql.NVarChar(120), nombre)
@@ -67,19 +107,41 @@ async function ensureVehiculo(pool, data) {
     .query('SELECT Id FROM dbo.Vehiculos WHERE Placa = @placa');
   if (existe.recordset[0]) {
     const id = existe.recordset[0].Id;
-    await pool
-      .request()
-      .input('id', sql.Int, id)
-      .input('clienteId', sql.Int, data.clienteId)
-      .input('vin', sql.NVarChar(30), data.vin)
-      .input('especificacion', sql.NVarChar(80), data.especificacionAceite)
-      .query(`
-        UPDATE dbo.Vehiculos
-        SET ClienteId = COALESCE(ClienteId, @clienteId),
-            VIN = COALESCE(VIN, @vin),
-            EspecificacionAceite = COALESCE(EspecificacionAceite, @especificacion)
-        WHERE Id = @id
-      `);
+    if (RESTORE) {
+      await pool
+        .request()
+        .input('id', sql.Int, id)
+        .input('marca', sql.NVarChar(60), data.marca)
+        .input('modelo', sql.NVarChar(80), data.modelo)
+        .input('anio', sql.SmallInt, data.anio)
+        .input('color', sql.NVarChar(40), data.color)
+        .input('vin', sql.NVarChar(30), data.vin)
+        .input('km', sql.Int, data.kilometraje)
+        .input('clienteId', sql.Int, data.clienteId)
+        .input('empleadoId', sql.Int, data.empleadoId)
+        .input('especificacion', sql.NVarChar(80), data.especificacionAceite)
+        .query(`
+          UPDATE dbo.Vehiculos
+          SET Marca = @marca, Modelo = @modelo, Anio = @anio, Color = @color,
+              VIN = @vin, KilometrajeActual = @km, ClienteId = @clienteId,
+              RegistradoPorEmpleadoId = @empleadoId, EspecificacionAceite = @especificacion
+          WHERE Id = @id
+        `);
+    } else {
+      await pool
+        .request()
+        .input('id', sql.Int, id)
+        .input('clienteId', sql.Int, data.clienteId)
+        .input('vin', sql.NVarChar(30), data.vin)
+        .input('especificacion', sql.NVarChar(80), data.especificacionAceite)
+        .query(`
+          UPDATE dbo.Vehiculos
+          SET ClienteId = COALESCE(ClienteId, @clienteId),
+              VIN = COALESCE(VIN, @vin),
+              EspecificacionAceite = COALESCE(EspecificacionAceite, @especificacion)
+          WHERE Id = @id
+        `);
+    }
     return id;
   }
   const insert = await pool
@@ -207,6 +269,26 @@ async function ensureOrden(pool, data) {
   const existe = await pool.request().input('folio', sql.NVarChar(20), data.folio).query('SELECT Id FROM dbo.OrdenesServicio WHERE Folio = @folio');
   if (existe.recordset[0]) {
     ordenId = existe.recordset[0].Id;
+    if (RESTORE) {
+      await pool
+        .request()
+        .input('ordenId', sql.Int, ordenId)
+        .input('bahia', sql.NVarChar(20), data.bahia)
+        .input('descripcion', sql.NVarChar(250), data.descripcionTrabajo)
+        .input('estado', sql.NVarChar(30), data.estadoGeneral)
+        .input('avance', sql.Int, data.porcentajeAvance)
+        .input('total', sql.Decimal(12, 2), data.totalEstimado)
+        .input('cotizacion', sql.NVarChar(20), data.cotizacionEstado)
+        .input('diagnostico', sql.NVarChar(500), data.diagnostico || null)
+        .input('evidencia', sql.NVarChar(500), data.evidenciaTexto || null)
+        .query(`
+          UPDATE dbo.OrdenesServicio
+          SET Bahia = @bahia, DescripcionTrabajo = @descripcion, EstadoGeneral = @estado,
+              PorcentajeAvance = @avance, TotalEstimado = @total, CotizacionEstado = @cotizacion,
+              Diagnostico = @diagnostico, EvidenciaTexto = @evidencia
+          WHERE Id = @ordenId
+        `);
+    }
   } else {
     const insert = await pool
       .request()
@@ -244,7 +326,10 @@ async function ensureOrden(pool, data) {
   }
 
   const etapas = await pool.request().input('ordenId', sql.Int, ordenId).query('SELECT COUNT(*) AS total FROM dbo.EtapasProceso WHERE OrdenId = @ordenId');
-  if (!Number(etapas.recordset[0].total)) {
+  if (!Number(etapas.recordset[0].total) || RESTORE) {
+    if (RESTORE) {
+      await pool.request().input('ordenId', sql.Int, ordenId).query('DELETE FROM dbo.EtapasProceso WHERE OrdenId = @ordenId');
+    }
     for (const etapa of data.etapas) {
       await pool
         .request()
@@ -262,7 +347,10 @@ async function ensureOrden(pool, data) {
   }
 
   const conceptos = await pool.request().input('ordenId', sql.Int, ordenId).query('SELECT COUNT(*) AS total FROM dbo.CotizacionConceptos WHERE OrdenId = @ordenId');
-  if (!Number(conceptos.recordset[0].total)) {
+  if (!Number(conceptos.recordset[0].total) || RESTORE) {
+    if (RESTORE) {
+      await pool.request().input('ordenId', sql.Int, ordenId).query('DELETE FROM dbo.CotizacionConceptos WHERE OrdenId = @ordenId');
+    }
     for (const c of data.conceptos) {
       await pool
         .request()
@@ -280,7 +368,10 @@ async function ensureOrden(pool, data) {
   }
 
   const puntos = await pool.request().input('ordenId', sql.Int, ordenId).query('SELECT COUNT(*) AS total FROM dbo.InspeccionPuntos WHERE OrdenId = @ordenId');
-  if (!Number(puntos.recordset[0].total)) {
+  if (!Number(puntos.recordset[0].total) || RESTORE) {
+    if (RESTORE) {
+      await pool.request().input('ordenId', sql.Int, ordenId).query('DELETE FROM dbo.InspeccionPuntos WHERE OrdenId = @ordenId');
+    }
     for (const punto of data.inspeccion) {
       await pool
         .request()
@@ -294,6 +385,10 @@ async function ensureOrden(pool, data) {
           VALUES (@ordenId, @grupo, @nombre, @detalle, @estado)
         `);
     }
+  }
+
+  if (RESTORE) {
+    await pool.request().input('ordenId', sql.Int, ordenId).query('DELETE FROM dbo.Mensajes WHERE OrdenId = @ordenId');
   }
 
   const mensajes = await pool.request().input('ordenId', sql.Int, ordenId).query('SELECT COUNT(*) AS total FROM dbo.Mensajes WHERE OrdenId = @ordenId');
@@ -312,8 +407,14 @@ async function ensureOrden(pool, data) {
     }
   }
 
+  if (RESTORE) {
+    await pool.request().input('ordenId', sql.Int, ordenId).query('DELETE FROM dbo.Pagos WHERE OrdenId = @ordenId');
+  }
+
   if (data.pago) {
-    const pago = await pool.request().input('ordenId', sql.Int, ordenId).query('SELECT COUNT(*) AS total FROM dbo.Pagos WHERE OrdenId = @ordenId');
+    const pago = RESTORE
+      ? { recordset: [{ total: 0 }] }
+      : await pool.request().input('ordenId', sql.Int, ordenId).query('SELECT COUNT(*) AS total FROM dbo.Pagos WHERE OrdenId = @ordenId');
     if (!Number(pago.recordset[0].total)) {
       await pool
         .request()
@@ -329,6 +430,23 @@ async function ensureOrden(pool, data) {
     }
   }
   return ordenId;
+}
+
+async function resetDemoHistorial(pool, vehiculoIds) {
+  await pool
+    .request()
+    .input('v1', sql.Int, vehiculoIds[0])
+    .input('v2', sql.Int, vehiculoIds[1])
+    .input('v3', sql.Int, vehiculoIds[2])
+    .query(`
+      DELETE FROM dbo.OrdenesServicio
+      WHERE VehiculoId IN (@v1, @v2, @v3)
+        AND Folio NOT IN (N'OS-8841', N'OS-8845', N'OS-8839');
+      DELETE FROM dbo.CambiosAceite WHERE VehiculoId IN (@v1, @v2, @v3);
+      DELETE FROM dbo.Reparaciones WHERE VehiculoId IN (@v1, @v2, @v3);
+      DELETE FROM dbo.Recordatorios WHERE VehiculoId IN (@v1, @v2, @v3);
+      DELETE FROM dbo.Gastos WHERE VehiculoId IN (@v1, @v2, @v3);
+    `);
 }
 
 async function main() {
@@ -399,6 +517,9 @@ async function main() {
     especificacionAceite: '5W-30 Sintético',
   });
 
+  if (RESTORE) {
+    await resetDemoHistorial(pool, [cherokeeId, wranglerId, grandCherokeeId]);
+  }
   await ensureCodigoAcceso(pool, cherokeeId, robertoId, 'JEEP-8492');
 
   await ensureAceite(pool, cherokeeId, {
@@ -572,7 +693,7 @@ async function main() {
     },
   });
 
-  console.log('Seed demo Jeep Service aplicado: 2 asesores, 2 clientes, 3 vehículos Jeep, órdenes OS-8841/OS-8845/OS-8839, aceites, reparaciones, recordatorios e inspecciones.');
+  console.log(`Seed demo Jeep Service aplicado${RESTORE ? ' (--restore: demo completa restaurada)' : ''}: 2 asesores, 2 clientes, 3 vehículos Jeep, órdenes OS-8841/OS-8845/OS-8839, aceites, reparaciones, recordatorios e inspecciones.`);
 }
 
 main()

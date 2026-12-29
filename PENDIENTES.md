@@ -1,6 +1,6 @@
 # Pendientes — Jeep Service (Mantenimiento Automotriz Moonkey)
 
-Actualizado: 28 dic 2026
+Actualizado: 29 dic 2026
 
 ## Estado actual
 
@@ -8,8 +8,9 @@ Actualizado: 28 dic 2026
 - Frontend Vite + React en `client/` con las 16 pantallas/vistas (dueño y asesor), guards por rol, tema Jeep Service y build de producción OK.
 - Validación en navegador (Edge/Playwright, viewport 390×844) y flujos E2E completados sin errores de consola.
 - Datos demo restaurados al estado base y código `JEEP-8492` activo por 7 días.
-- Pruebas unitarias en repo: 17 backend + 7 frontend (`npm test`), todas aprobadas. Rate limiting activo en login/activación/recuperación. Imports y helpers sin usar eliminados.
-- Commit local listo; push pendiente porque Git no tiene credenciales de GitHub en esta sesión.
+- Pruebas unitarias en repo: 17 backend + 8 frontend (`npm test`), todas aprobadas. Rate limiting activo en login/activación/recuperación. Imports y helpers sin usar eliminados.
+- E2E en repo (`client/e2e/smoke.mjs`, `npm run test:e2e`): pasa guards, rutas dueño/asesor y modal de cobros accesible.
+- Push a `origin/main` realizado (rama al corriente al auditar el 29 dic 2026); los cambios de esta sesión quedan por commitear.
 
 ## 1. Validación funcional en navegador
 
@@ -25,10 +26,10 @@ Actualizado: 28 dic 2026
 
 - [x] Limpiar imports y helpers sin usar en páginas, `ui.jsx` y helpers de `utils.js`.
 - [ ] Revisar fidelidad visual final contra las 14 pantallas de Stitch (detalles menores de espaciado/textos).
-- [ ] Revisar accesibilidad avanzada (foco atrapado en modales, navegación completa por teclado).
+- [x] Accesibilidad de modales: foco atrapado con Tab/Shift+Tab cíclico, cierre con Escape, bloqueo de scroll del fondo y restauración del foco al botón de apertura (único modal: cobros). Verificado por E2E; el resto de la UI usa controles nativos navegables por teclado.
 - [x] Añadir pruebas unitarias dentro del repo con `node:test` (`client/test/utils.test.js`, `server/test/*.test.js`) y scripts `npm test`.
-- [ ] Opcional: añadir Playwright E2E al repo (hoy los scripts de navegador son temporales fuera del repo).
-- [ ] Opcional: mostrar `entregaEstimada`/`horaEntrega` con formato más explícito donde aplique.
+- [x] Añadir Playwright E2E al repo (`client/e2e/smoke.mjs`, `playwright-core` como devDependency y script `npm run test:e2e`; usa Edge/Chrome del sistema, requiere API + frontend en ejecución).
+- [x] Mostrar la entrega estimada con formato explícito: la API expone `entregaEstimadaFecha` además de `entregaEstimada` (`HH:MM`) y la UI muestra «Hoy/Mañana · HH:MM h» o la fecha completa; sin hora, «Por confirmar».
 
 ## 3. Seguridad del backend
 
@@ -45,7 +46,7 @@ Actualizado: 28 dic 2026
 ## 4. Datos y base de datos
 
 - [ ] Validar en una máquina limpia: requisitos (Node 22+, SQL Server Express, ODBC Driver 18, permisos Windows), `npm run db:init`, `npm run db:seed`, `npm run db:seed:demo`.
-- [ ] Opcional: hacer que `db:seed:demo` restaure también estados de órdenes/pagos/contraseñas demos (hoy es idempotente para crear datos faltantes y reabrir `JEEP-8492`, pero no revierte cambios manuales).
+- [x] Restauración opt-in del seed demo: `npm run db:seed:demo:restore` (`--restore`) restaura credenciales/PIN, vehículos, historial de los 3 vehículos demo, órdenes, etapas, cotizaciones, inspecciones, mensajes y pagos (OS-8841/OS-8845 sin pago, OS-8839 con F-1042). Por defecto `db:seed:demo` sigue siendo idempotente sin revertir cambios.
 - [x] Confirmar que las pruebas de pago/alta no dejen registros duplicados ni alteren totales tras la limpieza.
 
 ## 5. Documentación, git y entrega
@@ -54,11 +55,13 @@ Actualizado: 28 dic 2026
 - [x] `npm audit` en `client/` y `server/` con 0 vulnerabilidades (React Router actualizado a 7.18.8).
 - [x] `npm run build` final en `client/` OK.
 - [x] Commit local con frontend, backend, pruebas, `README.md` y `PENDIENTES.md`.
-- [ ] Push a `origin/main`: bloqueado por credenciales de GitHub ausentes; ejecutar `git push origin main` tras autenticarse (`gh auth login` o Git Credential Manager).
-- [ ] Opcional: añadir capturas de pantalla al README y enlace al diseño original.
+- [x] Push a `origin/main` realizado (verificado el 29 dic 2026: la rama estaba al corriente con `origin/main`).
+- [x] Añadir capturas de pantalla al README (`docs/screenshots/`). Queda pendiente el enlace al diseño original si se dispone de él.
+- [x] Backend optimizado: `withTransaction` compartido (`db.js`), carga de órdenes por lotes en `taller.js` (elimina N+1), helpers reutilizados entre `taller.js`/`vehiculos.js`/`helpers.js`/`gastos.js`, consultas en paralelo (`resumen.js`/`gastos.js`) y `timingSafeEqual` en `security.js`.
 
 ## 6. Opcional / siguientes iteraciones
 
 - [ ] Envío real de WhatsApp/SMS (hoy simulado con confirmación en UI).
 - [ ] Notificaciones push/correo, evidencia fotográfica real y recibos descargables.
-- [ ] Multi-sucursal/roles adicionales, CI (build + pruebas) y guía de despliegue.
+- [x] CI (pruebas backend en Windows, pruebas + build del cliente) en `.github/workflows/ci.yml`.
+- [ ] Multi-sucursal/roles adicionales y guía de despliegue.

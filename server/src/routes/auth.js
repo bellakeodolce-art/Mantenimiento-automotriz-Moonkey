@@ -1,6 +1,6 @@
 const express = require('express');
-const { sql, getPool } = require('../db');
-const { asyncHandler, bad, notFound, text, idParam } = require('../utils');
+const { sql, getPool, withTransaction } = require('../db');
+const { asyncHandler, bad, conflict, notFound, text } = require('../utils');
 const {
   hashPassword,
   verifyPassword,
@@ -222,15 +222,16 @@ router.post('/activar', activateLimiter, asyncHandler(async (req, res) => {
   const row = result.recordset[0];
   if (!row) notFound('Código inválido, expirado o teléfono incorrecto');
 
-  await pool
-    .request()
-    .input('clienteId', sql.Int, row.ClienteId)
-    .input('codigoId', sql.Int, row.codigoId)
-    .input('passwordHash', sql.NVarChar(256), hashPassword(password))
-    .query(`
-      UPDATE dbo.Clientes SET PasswordHash = @passwordHash, CuentaActiva = 1 WHERE Id = @clienteId;
-      UPDATE dbo.CodigosAcceso SET Usado = 1 WHERE Id = @codigoId;
-    `);
+  await withTransaction(pool, async (tx) => {
+    const actualizado = await new sql.Request(tx)
+      .input('codigoId', sql.Int, row.codigoId)
+      .query('UPDATE dbo.CodigosAcceso SET Usado = 1 WHERE Id = @codigoId AND Usado = 0');
+    if (!actualizado.rowsAffected[0]) conflict('El código de invitación ya fue utilizado');
+    await new sql.Request(tx)
+      .input('clienteId', sql.Int, row.ClienteId)
+      .input('passwordHash', sql.NVarChar(256), hashPassword(password))
+      .query('UPDATE dbo.Clientes SET PasswordHash = @passwordHash, CuentaActiva = 1 WHERE Id = @clienteId');
+  });
 
   const vehiculos = await vehiculosDeCliente(pool, row.ClienteId);
   const perfil = {

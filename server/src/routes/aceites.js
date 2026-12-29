@@ -1,5 +1,5 @@
 const express = require('express');
-const { sql, getPool } = require('../db');
+const { sql, getPool, withTransaction } = require('../db');
 const { asyncHandler, forbidden, notFound, text, number, dateOnly, idParam, toDate, toNum } = require('../utils');
 const { esEmpleado, validarAccesoVehiculo } = require('../authz');
 
@@ -78,10 +78,8 @@ router.post('/', asyncHandler(async (req, res) => {
 
   const pool = await getPool();
   await validarAccesoVehiculo(pool, vehiculoId, req);
-  const tx = new sql.Transaction(pool);
-  await tx.begin();
 
-  try {
+  const nuevoId = await withTransaction(pool, async (tx) => {
     const vehiculo = await new sql.Request(tx)
       .input('vehiculoId', sql.Int, vehiculoId)
       .query('SELECT Id FROM dbo.Vehiculos WHERE Id = @vehiculoId');
@@ -105,7 +103,7 @@ router.post('/', asyncHandler(async (req, res) => {
           (@vehiculoId, @fecha, @kilometraje, @tipoAceite, @litros, @costo, @proximoKilometraje, @proximaFecha, @taller, @notas);
         SELECT CAST(SCOPE_IDENTITY() AS INT) AS id;
       `);
-    const nuevoId = insert.recordset[0].id;
+    const id = insert.recordset[0].id;
 
     await new sql.Request(tx)
       .input('vehiculoId', sql.Int, vehiculoId)
@@ -137,16 +135,10 @@ router.post('/', asyncHandler(async (req, res) => {
         `);
     }
 
-    await tx.commit();
-    res.status(201).json(await obtenerAceite(pool, nuevoId));
-  } catch (err) {
-    try {
-      await tx.rollback();
-    } catch {
-      // la transacción ya fue revertida por el motor
-    }
-    throw err;
-  }
+    return id;
+  });
+
+  res.status(201).json(await obtenerAceite(pool, nuevoId));
 }));
 
 router.delete('/:id', asyncHandler(async (req, res) => {

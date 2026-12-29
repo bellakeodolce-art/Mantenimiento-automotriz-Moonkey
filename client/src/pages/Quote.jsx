@@ -151,7 +151,7 @@ export default function Quote() {
             <section className="section enter enter-1">
               <div className="section-head">
                 <h2 className="h2">Evidencia de diagnóstico</h2>
-                <span className="mono-sm muted">1 foto · {orden.horaCreacion || '10:40'}</span>
+                <span className="mono-sm muted">1 foto · Registrado {orden.horaCreacion ? `${orden.horaCreacion} h` : 's/hora'}</span>
               </div>
               <div className="quote-image">
                 <img src={diagnosticoImg} alt="Evidencia de diagnóstico 4x4" />

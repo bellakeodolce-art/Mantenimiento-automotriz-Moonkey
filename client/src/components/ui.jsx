@@ -115,7 +115,7 @@ export function Badge({ tone = 'navy', children, glass = false, className = '' }
 
 export function Loading({ label = 'Cargando información…' }) {
   return (
-    <div className="loading-screen">
+    <div className="loading-screen" role="status" aria-live="polite">
       <Loader2 size={26} className="spin-icon" style={{ animation: 'spin 900ms linear infinite', color: 'var(--primary)' }} />
       <span>{label}</span>
     </div>

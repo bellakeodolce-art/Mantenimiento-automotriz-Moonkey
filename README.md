@@ -1,6 +1,13 @@
 # Jeep Service — Mantenimiento Automotriz (Moonkey)
 
-Aplicación full stack de mantenimiento automotriz con estética editorial "Jeep Service — Cherokee Heritage": frontend móvil (React + Vite) para dueños y asesores, y backend REST (Express + SQL Server) con autenticación por rol.
+[![CI](https://github.com/bellakeodolce-art/Mantenimiento-automotriz-Moonkey/actions/workflows/ci.yml/badge.svg)](https://github.com/bellakeodolce-art/Mantenimiento-automotriz-Moonkey/actions/workflows/ci.yml)
+![Node 22+](https://img.shields.io/badge/Node-22%2B-3a5a6b?logo=node.js&logoColor=white)
+![React 18](https://img.shields.io/badge/React-18-61dafb?logo=react&logoColor=black)
+![Express 5](https://img.shields.io/badge/Express-5-black?logo=express&logoColor=white)
+![SQL Server](https://img.shields.io/badge/SQL%20Server-Express-cc292b?logo=microsoft-sql-server&logoColor=white)
+![Vite 6](https://img.shields.io/badge/Vite-6-646cff?logo=vite&logoColor=white)
+
+Aplicación full stack de mantenimiento automotriz con estética editorial premium *"Jeep Service — Cherokee Heritage"*: frontend móvil (React + Vite) para dueños y asesores, y backend REST (Express + SQL Server) con autenticación por rol, autorización por propiedad (anti-IDOR), hashing scrypt, sesiones persistentes en SQL y rate limiting. Incluye pruebas unitarias, E2E en navegador y CI.
 
 ```
 Frontend React/Vite (puerto 5173)  ──/api──▶  API Express (puerto 4000)  ──▶  SQL Server Express (Trusted Connection)

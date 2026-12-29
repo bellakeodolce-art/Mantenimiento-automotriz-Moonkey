@@ -2,8 +2,19 @@ const crypto = require('crypto');
 
 const SECRET = process.env.AUTH_SECRET || 'jeep-service-editorial-secret';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24;
+const RESET_TTL_MS = 1000 * 60 * 15;
 const sessions = new Map();
 const resetCodes = new Map();
+let sqlPoolProvider = null;
+
+function enableSqlAuthPersistence(poolProvider) {
+  sqlPoolProvider = typeof poolProvider === 'function' ? poolProvider : null;
+}
+
+function getSql() {
+  // Se carga bajo demanda para evitar acoplar las pruebas unitarias al driver nativo de SQL Server.
+  return require('./db').sql;
+}
 
 const SCRYPT_PREFIX = 'scrypt$';
 const SCRYPT_KEY_LEN = 64;
@@ -63,7 +74,66 @@ function getSession(token) {
   return session;
 }
 
+async function createTokenAsync(payload) {
+  if (!sqlPoolProvider) return createToken(payload);
+  const pool = await sqlPoolProvider();
+  const sql = getSql();
+  const now = Date.now();
+  const token = crypto.randomBytes(24).toString('hex');
+  await pool
+    .request()
+    .input('now', sql.BigInt, now)
+    .input('token', sql.NVarChar(96), token)
+    .input('role', sql.NVarChar(20), String(payload.role || 'cliente'))
+    .input('userId', sql.Int, Number(payload.id))
+    .input('nombre', sql.NVarChar(120), payload.nombre ? String(payload.nombre) : null)
+    .input('expiresAt', sql.BigInt, now + SESSION_TTL_MS)
+    .query(`
+      DELETE FROM dbo.Sesiones WHERE ExpiresAt < @now;
+      INSERT INTO dbo.Sesiones (Token, Role, UserId, Nombre, CreatedAt, ExpiresAt)
+      VALUES (@token, @role, @userId, @nombre, @now, @expiresAt);
+    `);
+  return token;
+}
+
+async function getSessionAsync(token) {
+  if (!sqlPoolProvider) return getSession(token);
+  if (!token) return null;
+  const pool = await sqlPoolProvider();
+  const sql = getSql();
+  const key = String(token);
+  const result = await pool
+    .request()
+    .input('token', sql.NVarChar(96), key)
+    .query('SELECT Role AS role, UserId AS id, Nombre AS nombre, CreatedAt AS createdAt, ExpiresAt AS expiresAt FROM dbo.Sesiones WHERE Token = @token');
+  const row = result.recordset[0];
+  if (!row) return null;
+  if (Date.now() > Number(row.expiresAt)) {
+    await pool.request().input('token', sql.NVarChar(96), key).query('DELETE FROM dbo.Sesiones WHERE Token = @token');
+    return null;
+  }
+  return { role: row.role, id: Number(row.id), nombre: row.nombre, createdAt: Number(row.createdAt) };
+}
+
+async function revokeTokenAsync(token) {
+  if (!sqlPoolProvider) return revokeToken(token);
+  if (!token) return;
+  const pool = await sqlPoolProvider();
+  const sql = getSql();
+  await pool.request().input('token', sql.NVarChar(96), String(token)).query('DELETE FROM dbo.Sesiones WHERE Token = @token');
+}
+
 function requireAuth(req, res, next) {
+  if (sqlPoolProvider) {
+    getSessionAsync(req.headers['x-auth-token'])
+      .then((session) => {
+        if (!session) return res.status(401).json({ error: 'Sesión no válida o expirada' });
+        req.session = session;
+        return next();
+      })
+      .catch(next);
+    return;
+  }
   const session = getSession(req.headers['x-auth-token']);
   if (!session) return res.status(401).json({ error: 'Sesión no válida o expirada' });
   req.session = session;
@@ -116,8 +186,58 @@ function createResetCode(identifier) {
     }
   }
   const code = String(Math.floor(100000 + Math.random() * 900000));
-  resetCodes.set(String(identifier).toLowerCase(), { code, expiresAt: now + 15 * 60 * 1000 });
+  resetCodes.set(String(identifier).toLowerCase(), { code, expiresAt: now + RESET_TTL_MS });
   return code;
+}
+
+async function createResetCodeAsync(identifier) {
+  if (!sqlPoolProvider) return createResetCode(identifier);
+  const pool = await sqlPoolProvider();
+  const sql = getSql();
+  const key = String(identifier).toLowerCase();
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const expiresAt = Date.now() + RESET_TTL_MS;
+  await pool
+    .request()
+    .input('id', sql.NVarChar(120), key)
+    .input('codigo', sql.NVarChar(10), code)
+    .input('expiresAt', sql.BigInt, expiresAt)
+    .query(`
+      MERGE dbo.CodigosRecuperacion AS target
+      USING (SELECT @id AS Identificador) AS src
+      ON target.Identificador = src.Identificador
+      WHEN MATCHED THEN UPDATE SET Codigo = @codigo, ExpiresAt = @expiresAt
+      WHEN NOT MATCHED THEN INSERT (Identificador, Codigo, ExpiresAt) VALUES (@id, @codigo, @expiresAt);
+    `);
+  return code;
+}
+
+async function verifyResetCodeAsync(identifier, code) {
+  if (!sqlPoolProvider) return verifyResetCode(identifier, code);
+  const pool = await sqlPoolProvider();
+  const sql = getSql();
+  const key = String(identifier).toLowerCase();
+  const result = await pool
+    .request()
+    .input('id', sql.NVarChar(120), key)
+    .query('SELECT Codigo AS code, ExpiresAt AS expiresAt FROM dbo.CodigosRecuperacion WHERE Identificador = @id');
+  const row = result.recordset[0];
+  if (!row) return false;
+  if (Date.now() > Number(row.expiresAt)) {
+    await pool.request().input('id', sql.NVarChar(120), key).query('DELETE FROM dbo.CodigosRecuperacion WHERE Identificador = @id');
+    return false;
+  }
+  return row.code === String(code).trim();
+}
+
+async function clearResetCodeAsync(identifier) {
+  if (!sqlPoolProvider) return clearResetCode(identifier);
+  const pool = await sqlPoolProvider();
+  const sql = getSql();
+  await pool
+    .request()
+    .input('id', sql.NVarChar(120), String(identifier).toLowerCase())
+    .query('DELETE FROM dbo.CodigosRecuperacion WHERE Identificador = @id');
 }
 
 function verifyResetCode(identifier, code) {
@@ -138,13 +258,20 @@ module.exports = {
   hashPassword,
   verifyPassword,
   needsRehash,
+  enableSqlAuthPersistence,
   createToken,
   getSession,
   revokeToken,
+  createTokenAsync,
+  getSessionAsync,
+  revokeTokenAsync,
   requireAuth,
   requireRole,
   createRateLimiter,
   createResetCode,
   verifyResetCode,
   clearResetCode,
+  createResetCodeAsync,
+  verifyResetCodeAsync,
+  clearResetCodeAsync,
 };

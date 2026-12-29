@@ -3,7 +3,9 @@ const express = require('express');
 const cors = require('cors');
 const { getPool } = require('./db');
 const { asyncHandler } = require('./utils');
-const { requireAuth } = require('./security');
+const { requireAuth, enableSqlAuthPersistence } = require('./security');
+
+enableSqlAuthPersistence(getPool);
 
 const vehiculosRouter = require('./routes/vehiculos');
 const aceitesRouter = require('./routes/aceites');

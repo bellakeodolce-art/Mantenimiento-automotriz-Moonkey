@@ -5,13 +5,13 @@ const {
   hashPassword,
   verifyPassword,
   needsRehash,
-  createToken,
-  getSession,
-  revokeToken,
+  createTokenAsync,
+  getSessionAsync,
+  revokeTokenAsync,
   createRateLimiter,
-  createResetCode,
-  verifyResetCode,
-  clearResetCode,
+  createResetCodeAsync,
+  verifyResetCodeAsync,
+  clearResetCodeAsync,
 } = require('../security');
 
 const router = express.Router();
@@ -134,7 +134,7 @@ router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
       sucursal: empleado.Sucursal,
       correo: empleado.Correo,
     };
-    const token = createToken({ role: 'empleado', id: empleado.Id, nombre: empleado.NombreCompleto });
+    const token = await createTokenAsync({ role: 'empleado', id: empleado.Id, nombre: empleado.NombreCompleto });
     return res.json({ token, perfil, vehiculos: [] });
   }
 
@@ -158,18 +158,18 @@ router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
     correo: cliente.Correo,
     vehiculos: vehiculos.map((v) => ({ id: v.id, placa: v.placa })),
   };
-  const token = createToken({ role: 'cliente', id: cliente.Id, nombre: cliente.NombreCompleto });
+  const token = await createTokenAsync({ role: 'cliente', id: cliente.Id, nombre: cliente.NombreCompleto });
   res.json({ token, perfil, vehiculos });
 }));
 
 router.post('/logout', asyncHandler(async (req, res) => {
   const token = req.headers['x-auth-token'];
-  revokeToken(token);
+  await revokeTokenAsync(token);
   res.json({ ok: true });
 }));
 
 router.get('/me', asyncHandler(async (req, res) => {
-  const session = getSession(req.headers['x-auth-token']);
+  const session = await getSessionAsync(req.headers['x-auth-token']);
   if (!session) return res.status(401).json({ error: 'Sesión no válida o expirada' });
   res.json({ perfil: session });
 }));
@@ -257,7 +257,7 @@ router.post('/activar', activateLimiter, asyncHandler(async (req, res) => {
     correo: row.Correo,
     vehiculos: vehiculos.map((v) => ({ id: v.id, placa: v.placa })),
   };
-  const token = createToken({ role: 'cliente', id: row.ClienteId, nombre: row.NombreCompleto });
+  const token = await createTokenAsync({ role: 'cliente', id: row.ClienteId, nombre: row.NombreCompleto });
   res.json({ token, perfil, vehiculos });
 }));
 
@@ -270,7 +270,7 @@ router.post('/recuperar', recoverLimiter, asyncHandler(async (req, res) => {
   const existe = role === 'empleado' ? await buscarEmpleado(pool, identificador) : await buscarCliente(pool, identificador);
   if (!existe) notFound('No encontramos una cuenta con esos datos');
 
-  const codigo = createResetCode(identificador);
+  const codigo = await createResetCodeAsync(identificador);
   res.json({
     ok: true,
     mensaje: 'Enviamos un código de verificación de 6 dígitos.',
@@ -285,7 +285,7 @@ router.post('/recuperar/confirmar', confirmRecoverLimiter, asyncHandler(async (r
   const codigo = text(body.codigo, { required: true, max: 10, label: 'código' });
   const password = text(body.password, { required: true, max: 120, label: 'nueva contraseña' });
   if (password.length < 6) bad('La contraseña debe tener al menos 6 caracteres');
-  if (!verifyResetCode(identificador, codigo)) return res.status(400).json({ error: 'Código de verificación inválido o expirado' });
+  if (!(await verifyResetCodeAsync(identificador, codigo))) return res.status(400).json({ error: 'Código de verificación inválido o expirado' });
 
   const pool = await getPool();
   if (role === 'empleado') {
@@ -305,7 +305,7 @@ router.post('/recuperar/confirmar', confirmRecoverLimiter, asyncHandler(async (r
       .input('hash', sql.NVarChar(256), hashPassword(password))
       .query('UPDATE dbo.Clientes SET PasswordHash = @hash, CuentaActiva = 1 WHERE Id = @id');
   }
-  clearResetCode(identificador);
+  await clearResetCodeAsync(identificador);
   res.json({ ok: true, mensaje: 'Contraseña actualizada correctamente.' });
 }));
 

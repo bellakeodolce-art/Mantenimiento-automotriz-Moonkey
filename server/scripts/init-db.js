@@ -2,6 +2,7 @@ require('dotenv').config({ quiet: true });
 const fs = require('fs');
 const path = require('path');
 const { sql, config, buildConfig } = require('../src/db');
+const { applyMigrations } = require('./migrate');
 
 const dbName = config.database;
 
@@ -34,6 +35,8 @@ async function main() {
       await pool.request().query(batch);
     }
     console.log(`Esquema aplicado correctamente (${batches.length} lotes).`);
+    const { applied } = await applyMigrations(pool);
+    if (applied.length) console.log(`Migraciones aplicadas: ${applied.join(', ')}`);
   } finally {
     await pool.close();
   }

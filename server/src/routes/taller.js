@@ -5,11 +5,14 @@ const {
   bad,
   notFound,
   conflict,
+  forbidden,
   text,
   number,
   idParam,
   toNum,
 } = require('../utils');
+const { requireRole } = require('../security');
+const { esEmpleado } = require('../authz');
 
 const router = express.Router();
 
@@ -43,6 +46,7 @@ const SELECT_ORDEN = `
     o.EvidenciaTexto AS evidenciaTexto,
     CONVERT(char(10), o.CreadoEn, 23) AS fechaCreacion,
     CONVERT(char(5), o.CreadoEn, 108) AS horaCreacion,
+    CONVERT(char(5), o.EntregaEstimada, 108) AS entregaEstimada,
     v.Id AS vehiculoId,
     v.VIN AS vin,
     v.Marca AS marca,
@@ -85,6 +89,7 @@ function mapOrden(row) {
     evidenciaTexto: row.evidenciaTexto,
     fechaCreacion: row.fechaCreacion,
     horaCreacion: row.horaCreacion,
+    entregaEstimada: row.entregaEstimada,
     codigoAcceso: row.codigoAcceso,
     vehiculo: {
       id: row.vehiculoId,
@@ -252,7 +257,7 @@ function horaLocalISO(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-router.get('/panel', asyncHandler(async (req, res) => {
+router.get('/panel', requireRole('empleado'), asyncHandler(async (req, res) => {
   const pool = await getPool();
   const ordenes = await listarOrdenesCompletas(pool, { activas: true });
   const pagosHoy = await pool.request().query(`
@@ -273,7 +278,7 @@ router.get('/panel', asyncHandler(async (req, res) => {
   });
 }));
 
-router.get('/cobros', asyncHandler(async (req, res) => {
+router.get('/cobros', requireRole('empleado'), asyncHandler(async (req, res) => {
   const pool = await getPool();
   const hoy = await pool.request().query(`
     SELECT ISNULL(SUM(Monto), 0) AS cobradoHoy, COUNT(*) AS recibosHoy
@@ -324,11 +329,16 @@ router.get('/cobros', asyncHandler(async (req, res) => {
 router.get('/ordenes', asyncHandler(async (req, res) => {
   const pool = await getPool();
   const q = req.query.q ? String(req.query.q).trim() : null;
-  const clienteId = req.query.clienteId ? idParam(req.query.clienteId, 'clienteId') : null;
+  const clienteIdQuery = req.query.clienteId ? idParam(req.query.clienteId, 'clienteId') : null;
+  const clienteId = esEmpleado(req) ? clienteIdQuery : req.session.id;
   const vehiculoId = req.query.vehiculoId ? idParam(req.query.vehiculoId, 'vehiculoId') : null;
   const activas = String(req.query.activas || '').toLowerCase() === 'true' || req.query.estado === 'activas';
   const ordenes = await listarOrdenesCompletas(pool, { q, clienteId, vehiculoId, activas });
-  res.json(ordenes);
+  if (esEmpleado(req)) {
+    res.json(ordenes);
+    return;
+  }
+  res.json(ordenes.filter((orden) => orden.vehiculo.clienteId === req.session.id));
 }));
 
 router.get('/ordenes/:id', asyncHandler(async (req, res) => {
@@ -336,13 +346,16 @@ router.get('/ordenes/:id', asyncHandler(async (req, res) => {
   const pool = await getPool();
   const orden = await obtenerOrdenCompleta(pool, id);
   if (!orden) notFound('Orden de servicio no encontrada');
+  if (!esEmpleado(req) && orden.vehiculo.clienteId !== req.session.id) {
+    forbidden('No tienes permiso para acceder a esta orden de servicio');
+  }
   res.json(orden);
 }));
 
-router.post('/ordenes', asyncHandler(async (req, res) => {
+router.post('/ordenes', requireRole('empleado'), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const vehiculoId = number(body.vehiculoId, { required: true, integer: true, min: 1, label: 'vehículo' });
-  const empleadoId = number(body.empleadoId, { integer: true, min: 1, label: 'asesor' });
+  const empleadoId = req.session.id;
   const bahia = text(body.bahia, { max: 20, label: 'bahía' }) || 'Bahía 1';
   const descripcionTrabajo = text(body.descripcionTrabajo, { required: true, max: 250, label: 'descripción del trabajo' });
   const totalEstimado = number(body.totalEstimado, { min: 0, max: 999999999, label: 'total estimado' }) || 0;
@@ -397,7 +410,7 @@ router.post('/ordenes', asyncHandler(async (req, res) => {
   res.status(201).json(await obtenerOrdenCompleta(pool, ordenId));
 }));
 
-router.patch('/ordenes/:id', asyncHandler(async (req, res) => {
+router.patch('/ordenes/:id', requireRole('empleado'), asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const body = req.body || {};
   const pool = await getPool();
@@ -448,7 +461,7 @@ router.patch('/ordenes/:id', asyncHandler(async (req, res) => {
   res.json(await obtenerOrdenCompleta(pool, id));
 }));
 
-router.patch('/ordenes/:id/etapas/:numero', asyncHandler(async (req, res) => {
+router.patch('/ordenes/:id/etapas/:numero', requireRole('empleado'), asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const numero = Number(req.params.numero);
   if (!Number.isInteger(numero) || numero < 1 || numero > 4) bad('La etapa debe estar entre 1 y 4');
@@ -516,6 +529,14 @@ router.patch('/ordenes/:id/cotizacion', asyncHandler(async (req, res) => {
   const pool = await getPool();
   const actual = await obtenerOrdenCompleta(pool, id);
   if (!actual) notFound('Orden de servicio no encontrada');
+  if (!esEmpleado(req)) {
+    if (actual.vehiculo.clienteId !== req.session.id) {
+      forbidden('No tienes permiso para acceder a esta orden de servicio');
+    }
+    if (!['Aprobada', 'Rechazada'].includes(estado)) {
+      forbidden('El cliente solo puede aprobar o rechazar la cotización');
+    }
+  }
 
   if (Array.isArray(body.aprobados)) {
     await pool.request().input('ordenId', sql.Int, id).query('UPDATE dbo.CotizacionConceptos SET Aprobado = 0 WHERE OrdenId = @ordenId');
@@ -551,7 +572,7 @@ router.patch('/ordenes/:id/cotizacion', asyncHandler(async (req, res) => {
   res.json(await obtenerOrdenCompleta(pool, id));
 }));
 
-router.patch('/ordenes/:id/inspeccion', asyncHandler(async (req, res) => {
+router.patch('/ordenes/:id/inspeccion', requireRole('empleado'), asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const body = req.body || {};
   if (!Array.isArray(body.puntos)) bad('Debes enviar el arreglo "puntos"');
@@ -579,6 +600,9 @@ router.get('/ordenes/:id/mensajes', asyncHandler(async (req, res) => {
   const pool = await getPool();
   const orden = await obtenerOrdenCompleta(pool, id);
   if (!orden) notFound('Orden de servicio no encontrada');
+  if (!esEmpleado(req) && orden.vehiculo.clienteId !== req.session.id) {
+    forbidden('No tienes permiso para acceder a esta orden de servicio');
+  }
   res.json(orden.mensajes);
 }));
 
@@ -586,10 +610,22 @@ router.post('/ordenes/:id/mensajes', asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const body = req.body || {};
   const texto = text(body.texto, { required: true, max: 500, label: 'mensaje' });
-  const emisor = body.emisor === 'cliente' ? 'cliente' : 'asesor';
+  const emisor = esEmpleado(req) ? 'asesor' : 'cliente';
   const pool = await getPool();
-  const existe = await pool.request().input('id', sql.Int, id).query('SELECT 1 AS x FROM dbo.OrdenesServicio WHERE Id = @id');
-  if (!existe.recordset[0]) notFound('Orden de servicio no encontrada');
+  const existe = await pool
+    .request()
+    .input('id', sql.Int, id)
+    .query(`
+      SELECT o.Id, v.ClienteId
+      FROM dbo.OrdenesServicio o
+      INNER JOIN dbo.Vehiculos v ON v.Id = o.VehiculoId
+      WHERE o.Id = @id
+    `);
+  const orden = existe.recordset[0];
+  if (!orden) notFound('Orden de servicio no encontrada');
+  if (!esEmpleado(req) && orden.ClienteId !== req.session.id) {
+    forbidden('No tienes permiso para acceder a esta orden de servicio');
+  }
 
   const insert = await pool
     .request()
@@ -612,7 +648,7 @@ router.post('/ordenes/:id/mensajes', asyncHandler(async (req, res) => {
   res.status(201).json(mensaje.recordset[0]);
 }));
 
-router.post('/ordenes/:id/pago', asyncHandler(async (req, res) => {
+router.post('/ordenes/:id/pago', requireRole('empleado'), asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
   const body = req.body || {};
   const pool = await getPool();

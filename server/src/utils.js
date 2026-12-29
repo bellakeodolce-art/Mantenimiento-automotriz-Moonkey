@@ -9,6 +9,7 @@ const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, ne
 const bad = (message) => { throw new HttpError(400, message); };
 const notFound = (message = 'Recurso no encontrado') => { throw new HttpError(404, message); };
 const conflict = (message) => { throw new HttpError(409, message); };
+const forbidden = (message = 'No tienes permisos para realizar esta acción') => { throw new HttpError(403, message); };
 
 function text(value, { required = false, max = 300, label = 'campo' } = {}) {
   if (value === undefined || value === null) {
@@ -78,6 +79,7 @@ module.exports = {
   bad,
   notFound,
   conflict,
+  forbidden,
   text,
   number,
   dateOnly,

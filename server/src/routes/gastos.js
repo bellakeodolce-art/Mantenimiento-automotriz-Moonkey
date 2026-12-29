@@ -1,6 +1,7 @@
 const express = require('express');
 const { sql, getPool } = require('../db');
-const { asyncHandler, bad, notFound, text, number, dateOnly, idParam, toDate, toNum } = require('../utils');
+const { asyncHandler, bad, forbidden, notFound, text, number, dateOnly, idParam, toDate, toNum } = require('../utils');
+const { esEmpleado, validarAccesoVehiculo } = require('../authz');
 
 const router = express.Router();
 
@@ -8,6 +9,7 @@ const FROM_GASTOS = `
   FROM dbo.vw_Gastos g
   INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
   WHERE (@vehiculoId IS NULL OR g.VehiculoId = @vehiculoId)
+    AND (@clienteId IS NULL OR v.ClienteId = @clienteId)
     AND (@categoria IS NULL OR g.Categoria = @categoria)
     AND (@desde IS NULL OR g.Fecha >= @desde)
     AND (@hasta IS NULL OR g.Fecha <= @hasta)
@@ -24,12 +26,14 @@ router.get('/', asyncHandler(async (req, res) => {
   const categoria = req.query.categoria ? String(req.query.categoria) : null;
   const desde = req.query.desde ? dateOnly(req.query.desde, { label: 'desde' }) : null;
   const hasta = req.query.hasta ? dateOnly(req.query.hasta, { label: 'hasta' }) : null;
+  const clienteId = esEmpleado(req) ? null : req.session.id;
 
   const pool = await getPool();
   const request = () =>
     pool
       .request()
       .input('vehiculoId', sql.Int, vehiculoId)
+      .input('clienteId', sql.Int, clienteId)
       .input('categoria', sql.NVarChar(40), categoria)
       .input('desde', sql.Date, toDate(desde))
       .input('hasta', sql.Date, toDate(hasta));
@@ -59,11 +63,14 @@ router.get('/', asyncHandler(async (req, res) => {
   const porMesResult = await pool
     .request()
     .input('vehiculoId', sql.Int, vehiculoId)
+    .input('clienteId', sql.Int, clienteId)
     .input('desdeMes', sql.Date, toDate(addMonthsISO(hoyISO(), -5).slice(0, 8) + '01'))
     .query(`
       SELECT CONVERT(char(7), g.Fecha, 126) AS mes, SUM(g.Monto) AS total
       FROM dbo.vw_Gastos g
+      INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
       WHERE (@vehiculoId IS NULL OR g.VehiculoId = @vehiculoId)
+        AND (@clienteId IS NULL OR v.ClienteId = @clienteId)
         AND g.Fecha >= @desdeMes
       GROUP BY CONVERT(char(7), g.Fecha, 126)
       ORDER BY mes
@@ -86,11 +93,7 @@ router.post('/', asyncHandler(async (req, res) => {
   const monto = number(body.monto, { required: true, min: 0, max: 999999999, label: 'monto' });
 
   const pool = await getPool();
-  const vehiculo = await pool
-    .request()
-    .input('vehiculoId', sql.Int, vehiculoId)
-    .query('SELECT Id FROM dbo.Vehiculos WHERE Id = @vehiculoId');
-  if (!vehiculo.recordset[0]) notFound('Vehículo no encontrado');
+  await validarAccesoVehiculo(pool, vehiculoId, req);
 
   const insert = await pool
     .request()
@@ -126,8 +129,21 @@ router.delete('/:origen/:id', asyncHandler(async (req, res) => {
   const id = idParam(req.params.id);
 
   const pool = await getPool();
-  const result = await pool.request().input('id', sql.Int, id).query(`DELETE FROM ${tabla} WHERE Id = @id`);
-  if (!result.rowsAffected[0]) notFound('Gasto no encontrado');
+  const registro = await pool
+    .request()
+    .input('id', sql.Int, id)
+    .query(`
+      SELECT g.Id, v.ClienteId
+      FROM ${tabla} g
+      INNER JOIN dbo.Vehiculos v ON v.Id = g.VehiculoId
+      WHERE g.Id = @id
+    `);
+  const actual = registro.recordset[0];
+  if (!actual) notFound('Gasto no encontrado');
+  if (!esEmpleado(req) && actual.ClienteId !== req.session.id) {
+    forbidden('No tienes permiso sobre este gasto');
+  }
+  await pool.request().input('id', sql.Int, id).query(`DELETE FROM ${tabla} WHERE Id = @id`);
   res.status(204).end();
 }));
 

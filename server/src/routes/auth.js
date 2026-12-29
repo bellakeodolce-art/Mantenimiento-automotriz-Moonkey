@@ -1,6 +1,14 @@
 const express = require('express');
 const { sql, getPool, withTransaction } = require('../db');
-const { asyncHandler, bad, conflict, notFound, text } = require('../utils');
+const { asyncHandler, conflict, notFound } = require('../utils');
+const { parseOrThrow } = require('../shared/validate');
+const {
+  loginSchema,
+  activarPreviewSchema,
+  activarSchema,
+  recuperarSchema,
+  confirmarRecuperarSchema,
+} = require('../modules/auth/schema');
 const {
   hashPassword,
   verifyPassword,
@@ -108,10 +116,7 @@ async function datosOrdenActual(pool, vehiculoId) {
 }
 
 router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
-  const body = req.body || {};
-  const role = body.role === 'empleado' ? 'empleado' : 'cliente';
-  const identificador = text(body.identificador, { required: true, max: 120, label: 'usuario' });
-  const password = text(body.password, { required: true, max: 120, label: 'contraseña' });
+  const { role, identificador, password } = parseOrThrow(loginSchema, req.body);
   const pool = await getPool();
 
   if (role === 'empleado') {
@@ -175,9 +180,7 @@ router.get('/me', asyncHandler(async (req, res) => {
 }));
 
 router.post('/activar/preview', activatePreviewLimiter, asyncHandler(async (req, res) => {
-  const body = req.body || {};
-  const codigo = text(body.codigo, { required: true, max: 20, label: 'código de invitación' });
-  const telefono = text(body.telefono, { required: true, max: 30, label: 'teléfono' });
+  const { codigo, telefono } = parseOrThrow(activarPreviewSchema, req.body);
   const pool = await getPool();
 
   const result = await pool
@@ -216,11 +219,7 @@ router.post('/activar/preview', activatePreviewLimiter, asyncHandler(async (req,
 }));
 
 router.post('/activar', activateLimiter, asyncHandler(async (req, res) => {
-  const body = req.body || {};
-  const codigo = text(body.codigo, { required: true, max: 20, label: 'código de invitación' });
-  const telefono = text(body.telefono, { required: true, max: 30, label: 'teléfono' });
-  const password = text(body.password, { required: true, max: 120, label: 'contraseña' });
-  if (password.length < 6) bad('La contraseña debe tener al menos 6 caracteres');
+  const { codigo, telefono, password } = parseOrThrow(activarSchema, req.body);
   const pool = await getPool();
 
   const result = await pool
@@ -262,9 +261,7 @@ router.post('/activar', activateLimiter, asyncHandler(async (req, res) => {
 }));
 
 router.post('/recuperar', recoverLimiter, asyncHandler(async (req, res) => {
-  const body = req.body || {};
-  const role = body.role === 'empleado' ? 'empleado' : 'cliente';
-  const identificador = text(body.identificador, { required: true, max: 120, label: 'correo o teléfono' });
+  const { role, identificador } = parseOrThrow(recuperarSchema, req.body);
   const pool = await getPool();
 
   const existe = role === 'empleado' ? await buscarEmpleado(pool, identificador) : await buscarCliente(pool, identificador);
@@ -279,12 +276,7 @@ router.post('/recuperar', recoverLimiter, asyncHandler(async (req, res) => {
 }));
 
 router.post('/recuperar/confirmar', confirmRecoverLimiter, asyncHandler(async (req, res) => {
-  const body = req.body || {};
-  const role = body.role === 'empleado' ? 'empleado' : 'cliente';
-  const identificador = text(body.identificador, { required: true, max: 120, label: 'correo o teléfono' });
-  const codigo = text(body.codigo, { required: true, max: 10, label: 'código' });
-  const password = text(body.password, { required: true, max: 120, label: 'nueva contraseña' });
-  if (password.length < 6) bad('La contraseña debe tener al menos 6 caracteres');
+  const { role, identificador, codigo, password } = parseOrThrow(confirmarRecuperarSchema, req.body);
   if (!(await verifyResetCodeAsync(identificador, codigo))) return res.status(400).json({ error: 'Código de verificación inválido o expirado' });
 
   const pool = await getPool();

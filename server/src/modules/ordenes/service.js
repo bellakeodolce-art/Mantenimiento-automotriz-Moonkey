@@ -1,9 +1,17 @@
 const { withTransaction } = require('../../db');
-const { bad, notFound, conflict, forbidden, text, number, idParam } = require('../../utils');
+const { bad, notFound, conflict, forbidden, idParam } = require('../../utils');
+const { parseOrThrow } = require('../../shared/validate');
+const {
+  crearOrdenSchema,
+  actualizarOrdenSchema,
+  actualizarEtapaSchema,
+  actualizarCotizacionSchema,
+  actualizarInspeccionSchema,
+  enviarMensajeSchema,
+  registrarPagoSchema,
+} = require('./schema');
 const defaultRepo = require('./repository');
 
-const ESTADOS_ETAPA = new Set(['Completado', 'Activo', 'Pendiente']);
-const ESTADOS_COTIZACION = new Set(['Sin cotización', 'Por aprobar', 'Aprobada', 'Rechazada']);
 const ORDEN_ESTADOS_COBRO = { 'Por cobrar': 0, 'Cotización': 1, Pagado: 2 };
 
 function esEmpleadoSession(session) {
@@ -120,13 +128,8 @@ function createOrdenesService({ repo = defaultRepo, runInTransaction = withTrans
     },
 
     async crearOrden(pool, session, body = {}) {
-      const vehiculoId = number(body.vehiculoId, { required: true, integer: true, min: 1, label: 'vehículo' });
-      const bahia = text(body.bahia, { max: 20, label: 'bahía' }) || 'Bahía 1';
-      const descripcionTrabajo = text(body.descripcionTrabajo, { required: true, max: 250, label: 'descripción del trabajo' });
-      const totalEstimado = number(body.totalEstimado, { min: 0, max: 999999999, label: 'total estimado' }) || 0;
-      const diagnostico = text(body.diagnostico, { max: 500, label: 'diagnóstico' });
-      const estadoGeneral = text(body.estadoGeneral, { max: 30, label: 'estado' }) || 'En proceso';
-      const folioSolicitado = text(body.folio, { max: 20, label: 'folio' });
+      const input = parseOrThrow(crearOrdenSchema, body);
+      const { vehiculoId, bahia, descripcionTrabajo, totalEstimado, diagnostico, estadoGeneral, folio: folioSolicitado } = input;
 
       const ordenId = await runInTransaction(pool, async (tx) => {
         if (!(await repo.vehiculoExiste(tx, vehiculoId))) notFound('Vehículo no encontrado');
@@ -154,24 +157,17 @@ function createOrdenesService({ repo = defaultRepo, runInTransaction = withTrans
     async actualizarOrden(pool, id, body = {}) {
       const actual = await repo.obtenerOrdenCompleta(pool, id);
       if (!actual) notFound('Orden de servicio no encontrada');
+      const input = parseOrThrow(actualizarOrdenSchema, body);
 
       const data = {
-        estadoGeneral: body.estadoGeneral !== undefined ? text(body.estadoGeneral, { max: 30, label: 'estado' }) : actual.estadoGeneral,
-        porcentajeAvance: body.porcentajeAvance !== undefined
-          ? number(body.porcentajeAvance, { required: true, integer: true, min: 0, max: 100, label: 'porcentaje de avance' })
-          : actual.porcentajeAvance,
-        bahia: body.bahia !== undefined ? text(body.bahia, { max: 20, label: 'bahía' }) || actual.bahia : actual.bahia,
-        descripcionTrabajo: body.descripcionTrabajo !== undefined
-          ? text(body.descripcionTrabajo, { required: true, max: 250, label: 'descripción' })
-          : actual.descripcionTrabajo,
-        totalEstimado: body.totalEstimado !== undefined
-          ? number(body.totalEstimado, { min: 0, max: 999999999, label: 'total estimado' })
-          : actual.totalEstimado,
-        cotizacionEstado: body.cotizacionEstado !== undefined
-          ? text(body.cotizacionEstado, { max: 20, label: 'estado de cotización' })
-          : actual.cotizacionEstado,
-        diagnostico: body.diagnostico !== undefined ? text(body.diagnostico, { max: 500, label: 'diagnóstico' }) : actual.diagnostico,
-        evidenciaTexto: body.evidenciaTexto !== undefined ? text(body.evidenciaTexto, { max: 500, label: 'evidencia' }) : actual.evidenciaTexto,
+        estadoGeneral: input.estadoGeneral !== undefined ? input.estadoGeneral : actual.estadoGeneral,
+        porcentajeAvance: input.porcentajeAvance !== undefined ? input.porcentajeAvance : actual.porcentajeAvance,
+        bahia: input.bahia !== undefined ? input.bahia || actual.bahia : actual.bahia,
+        descripcionTrabajo: input.descripcionTrabajo !== undefined ? input.descripcionTrabajo : actual.descripcionTrabajo,
+        totalEstimado: input.totalEstimado !== undefined ? input.totalEstimado : actual.totalEstimado,
+        cotizacionEstado: input.cotizacionEstado !== undefined ? input.cotizacionEstado : actual.cotizacionEstado,
+        diagnostico: input.diagnostico !== undefined ? input.diagnostico : actual.diagnostico,
+        evidenciaTexto: input.evidenciaTexto !== undefined ? input.evidenciaTexto : actual.evidenciaTexto,
       };
 
       await repo.actualizarOrden(pool, id, data);
@@ -181,8 +177,7 @@ function createOrdenesService({ repo = defaultRepo, runInTransaction = withTrans
     async actualizarEtapa(pool, id, numeroRaw, body = {}) {
       const numero = Number(numeroRaw);
       if (!Number.isInteger(numero) || numero < 1 || numero > 4) bad('La etapa debe estar entre 1 y 4');
-      const estado = text(body.estado, { required: true, max: 20, label: 'estado de la etapa' });
-      if (!ESTADOS_ETAPA.has(estado)) bad('El estado de la etapa debe ser Completado, Activo o Pendiente');
+      const { estado } = parseOrThrow(actualizarEtapaSchema, body);
 
       const actual = await repo.obtenerOrdenCompleta(pool, id);
       if (!actual) notFound('Orden de servicio no encontrada');
@@ -204,8 +199,7 @@ function createOrdenesService({ repo = defaultRepo, runInTransaction = withTrans
     },
 
     async actualizarCotizacion(pool, session, id, body = {}) {
-      const estado = text(body.estado, { required: true, max: 20, label: 'estado de cotización' });
-      if (!ESTADOS_COTIZACION.has(estado)) bad('Estado de cotización no válido');
+      const { estado, aprobados } = parseOrThrow(actualizarCotizacionSchema, body);
 
       const actual = await repo.obtenerOrdenCompleta(pool, id);
       asegurarAccesoOrden(actual, session);
@@ -214,9 +208,9 @@ function createOrdenesService({ repo = defaultRepo, runInTransaction = withTrans
       }
 
       await runInTransaction(pool, async (tx) => {
-        if (Array.isArray(body.aprobados)) {
+        if (Array.isArray(aprobados)) {
           await repo.reiniciarAprobacionConceptos(tx, id);
-          for (const rawId of body.aprobados) {
+          for (const rawId of aprobados) {
             const conceptoId = Number(rawId);
             if (!Number.isInteger(conceptoId)) continue;
             await repo.aprobarConcepto(tx, id, conceptoId);
@@ -233,11 +227,11 @@ function createOrdenesService({ repo = defaultRepo, runInTransaction = withTrans
     },
 
     async actualizarInspeccion(pool, id, body = {}) {
-      if (!Array.isArray(body.puntos)) bad('Debes enviar el arreglo "puntos"');
+      const { puntos } = parseOrThrow(actualizarInspeccionSchema, body);
       const actual = await repo.obtenerOrdenCompleta(pool, id);
       if (!actual) notFound('Orden de servicio no encontrada');
 
-      for (const punto of body.puntos) {
+      for (const punto of puntos) {
         const puntoId = Number(punto.id);
         const estado = normalizarEstadoInspeccion(punto.estado);
         if (!Number.isInteger(puntoId) || !estado) continue;
@@ -254,7 +248,7 @@ function createOrdenesService({ repo = defaultRepo, runInTransaction = withTrans
     },
 
     async enviarMensaje(pool, session, id, body = {}) {
-      const texto = text(body.texto, { required: true, max: 500, label: 'mensaje' });
+      const { texto } = parseOrThrow(enviarMensajeSchema, body);
       const emisor = esEmpleadoSession(session) ? 'asesor' : 'cliente';
       const owner = await repo.obtenerOwnerOrden(pool, id);
       if (!owner) notFound('Orden de servicio no encontrada');
@@ -269,8 +263,9 @@ function createOrdenesService({ repo = defaultRepo, runInTransaction = withTrans
       if (!orden) notFound('Orden de servicio no encontrada');
       if (orden.pago) conflict('La orden de servicio ya tiene un pago registrado');
 
-      const monto = number(body.monto, { min: 0.01, max: 999999999, label: 'monto' }) ?? orden.totalEstimado;
-      const metodo = text(body.metodo, { max: 40, label: 'método de pago' }) || 'Efectivo';
+      const input = parseOrThrow(registrarPagoSchema, body);
+      const monto = input.monto ?? orden.totalEstimado;
+      const metodo = input.metodo;
       const folio = `F-${Math.floor(1000 + Math.random() * 9000)}`;
 
       await runInTransaction(pool, async (tx) => {

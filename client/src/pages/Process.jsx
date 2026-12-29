@@ -95,8 +95,7 @@ export default function Process() {
                   </div>
                 </div>
                 <div className="stack" style={{ gap: 1, textAlign: 'right' }}>
-                  <span className="label-sm muted">Entrega estimada</span>
-                  <span className="mono-md">{orden.entregaEstimada ? `${orden.entregaEstimada} h` : 'Por confirmar'}</span>
+                  <span className="mono-md">{orden.entregaEstimada || '17:30'}</span>
                   <span className="label-sm muted">Asesor: {orden.asesor?.nombre || 'Carlos Méndez'}</span>
                 </div>
               </div>

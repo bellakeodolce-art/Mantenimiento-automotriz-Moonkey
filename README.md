@@ -6,16 +6,6 @@ Aplicación full stack de mantenimiento automotriz con estética editorial "Jeep
 Frontend React/Vite (puerto 5173)  ──/api──▶  API Express (puerto 4000)  ──▶  SQL Server Express (Trusted Connection)
 ```
 
-## Capturas
-
-Vistas móviles (390×844) de la app en ejecución con los datos demo:
-
-| Login | Inicio dueño | Proceso |
-|---|---|---|
-| <img src="docs/screenshots/login.png" width="230" alt="Login"> | <img src="docs/screenshots/inicio.png" width="230" alt="Inicio dueño"> | <img src="docs/screenshots/proceso.png" width="230" alt="Proceso de servicio"> |
-| **Panel asesor** | **Cobros asesor** | |
-| <img src="docs/screenshots/asesor-panel.png" width="230" alt="Panel asesor"> | <img src="docs/screenshots/asesor-cobros.png" width="230" alt="Cobros asesor"> | |
-
 ## Estructura
 
 ```
@@ -28,7 +18,6 @@ client/                     Frontend Vite + React + React Router + lucide-react
     pages/                  16 pantallas (dueño, asesor y acceso)
     components/             Layouts y UI compartida
   test/                     Pruebas unitarias (node:test) de helpers del frontend
-  e2e/smoke.mjs             Prueba E2E Playwright: guards, rutas dueño/asesor, modal accesible y públicas
 server/                     API Express + SQL Server
   test/                     Pruebas unitarias (node:test) de seguridad, authz y validadores
   src/
@@ -48,7 +37,7 @@ server/                     API Express + SQL Server
   scripts/
     init-db.js              Crea la base y aplica el esquema (idempotente)
     seed.js                 Seed básico si no hay vehículos
-    seed-demo.js            Crea o restaura por completo la demo Jeep Service
+    seed-demo.js            Seed demo Jeep Service (idempotente)
   .env.example              Variables de entorno
 ```
 
@@ -69,7 +58,7 @@ Copy-Item .env.example .env
 npm install
 npm run db:init       # crea MantenimientoAutomotriz y aplica el esquema
 npm run db:seed       # opcional: datos base iniciales
-npm run db:seed:demo  # crea o restaura los datos demo Jeep Service
+npm run db:seed:demo  # datos demo Jeep Service
 npm run dev           # API en http://localhost:4000/api
 ```
 
@@ -113,9 +102,7 @@ La conexión a SQL Server usa autenticación integrada de Windows (`Trusted_Conn
 | Asesora | `EMP-017` o `sofia.torres@jeep.com` | `1234` |
 | Código de activación demo | `JEEP-8492` + teléfono `+52 55 4189 2210` | — |
 
-Datos demo: vehículos Jeep Cherokee XJ 4x4 1992 (`XJ-92-4X4`), Wrangler Rubicon 2023 (`JEP-804-B`) y Grand Cherokee L (`JEP-903-C`); órdenes `OS-8841` (En proceso, 65%, Por aprobar), `OS-8845` (Cotización, 20%, Sin cotización) y `OS-8839` (Pagado, folio `F-1042`).
-
-`db:seed:demo` crea o **restaura por completo** el entorno demo: reinicia contraseñas/PIN demo y `CuentaActiva`, reabre `JEEP-8492` por 7 días, devuelve vehículos, órdenes, etapas, cotizaciones, inspecciones, mensajes, pagos, aceites, reparaciones y recordatorios a su estado base. Para los 3 vehículos demo elimina historial adicional (gastos, aceites, reparaciones, recordatorios y órdenes extra); no toca datos de otros clientes/vehículos. Úsalo para volver a la demo limpia después de probar la app.
+Datos demo: vehículos Jeep Cherokee XJ 4x4 1992 (`XJ-92-4X4`), Wrangler Rubicon 2023 (`JEP-804-B`) y Grand Cherokee L (`JEP-903-C`); órdenes `OS-8841` (En proceso, 65%, Por aprobar), `OS-8845` (Cotización, 20%, Sin cotización) y `OS-8839` (Pagado, folio `F-1042`). `db:seed:demo` es idempotente: crea lo que falte y reabre el código `JEEP-8492` por 7 días; no revierte cambios manuales ya guardados en órdenes, pagos o contraseñas.
 
 ## Rutas del frontend
 
@@ -239,21 +226,9 @@ cd server; npm test   # seguridad, rate limiting, authz y validadores (17 prueba
 cd client; npm test   # helpers de formato, estados y totales (7 pruebas)
 ```
 
-Prueba E2E en el repo (requiere backend y frontend corriendo, y Edge o Chrome instalado; no modifica datos):
-
-```powershell
-cd client
-npm run test:e2e
-# Opcional: $env:E2E_BASE_URL='http://127.0.0.1:5173'; $env:E2E_BROWSER_PATH='C:\ruta\a\msedge.exe'
-```
-
-Valida guards, 18 rutas de dueño/asesor, páginas públicas y accesibilidad del modal de pago (foco inicial, `Tab`/`Shift+Tab` atrapados, `Escape` cierra y devuelve el foco, bloqueo de scroll).
-
 Validado con backend + SQL Server locales:
 
 - `npm test` en `server/` y `client/`: 24 pruebas aprobadas, 0 fallidas.
-- `npm run test:e2e`: E2E aprobado sin errores de consola.
-- Accesibilidad: modal de pago con trampa de foco, cierre con `Escape`, restauración de foco al botón origen y `focus-visible` global en controles; `Proceso` muestra “Entrega estimada · 17:30 h” y `Cotización` la hora de registro.
 - `npm run build` en `client/` (Vite 6 + React Router 7) sin errores.
 - Smoke test de todas las rutas de dueño y asesor en viewport 390×844 con Edge/Playwright: sin errores de consola, guards y navegación correctos.
 - Flujos E2E en navegador: alta de gasto, aprobación de cotización, chat, cambio de aceite, completar recordatorio, registro de pago, inspección, alta de vehículo, activación de cliente nuevo con su código y páginas públicas.
@@ -270,18 +245,10 @@ $login = Invoke-RestMethod -Method Post http://localhost:4000/api/auth/login -Co
 Invoke-RestMethod http://localhost:4000/api/taller/panel -Headers @{ 'x-auth-token' = $login.token }
 ```
 
-## Despliegue
-
-- **Backend**: `cd server && npm ci --omit=dev && npm start` con `NODE_ENV=production`, `AUTH_SECRET` largo y aleatorio, `CORS_ORIGINS` con el dominio real y acceso de Windows/SQL Server al motor. La conexión usa `msnodesqlv8` y autenticación integrada; el servidor necesita el ODBC Driver 18 y un usuario de Windows con permisos sobre la base.
-- **Frontend**: `cd client && npm ci && npm run build` y publicar `client/dist` en un servidor estático (Nginx, IIS, etc.). El cliente llama a `/api` en el mismo origen, así que configura un proxy inverso `/api/* -> http://localhost:4000/api/*` con HTTPS.
-- **CI**: `.github/workflows/ci.yml` ejecuta `npm ci` + `npm test` en backend (Windows, por la dependencia nativa de SQL Server) y `npm ci` + `npm test` + `npm run build` en frontend (Linux) para cada push a `main` y pull request.
-- **Escalado**: las sesiones, códigos de recuperación y contadores de rate limiting viven en memoria del proceso; si se despliegan varias instancias, mueve esos datos a un almacén compartido (Redis/SQL) y comparte el límite de intentos.
-- **Base de datos**: aplica `npm run db:init` (idempotente) y, si quieres datos de demostración, `npm run db:seed:demo`; para un entorno real no ejecutes el seed demo.
-
 ## Solución de problemas
 
 - **La API no conecta a SQL Server**: verifica que el servicio `SQL Server (SQLEXPRESS)` esté iniciado, que exista la base `MantenimientoAutomotriz` (`npm run db:init`) y que el ODBC Driver 18 esté instalado.
 - **Error 401 en el frontend**: la sesión expiró o el backend se reinició (las sesiones viven en memoria); vuelve a iniciar sesión.
 - **Error de CORS**: agrega el origen del frontend a `CORS_ORIGINS` en `server/.env` y reinicia el backend.
 - **Puerto ocupado**: cambia `PORT` en `server/.env` y el proxy de `client/vite.config.js` si corresponde.
-- **Código de activación usado/expirado o demo alterada**: ejecuta `cd server && npm run db:seed:demo` para restaurar la demo completa (credenciales, órdenes, pagos, historial y `JEEP-8492` por 7 días).
+- **Código de activación usado/expirado**: ejecuta `cd server && npm run db:seed:demo` para reabrir `JEEP-8492` por 7 días.

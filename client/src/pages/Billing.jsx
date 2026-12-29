@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, ReceiptText, Wallet, X } from 'lucide-react';
 import { api } from '../api.js';
@@ -19,11 +19,6 @@ export default function Billing() {
   const [pagando, setPagando] = useState(false);
   const [pagoError, setPagoError] = useState('');
   const [pagoExitoso, setPagoExitoso] = useState(null);
-  const modalRef = useRef(null);
-  const origenFocoRef = useRef(null);
-  const pagandoRef = useRef(false);
-
-  pagandoRef.current = pagando;
 
   const cargar = useCallback(async (silencioso = false) => {
     if (!silencioso) setCargando(true);
@@ -42,59 +37,12 @@ export default function Billing() {
     cargar();
   }, [cargar]);
 
-  useEffect(() => {
-    if (!cuentaCobro) return undefined;
-    const sheet = modalRef.current;
-    const overflowPrevio = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-
-    const enfocables = () => Array.from(
-      sheet?.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])') || []
-    ).filter((el) => el.offsetParent !== null);
-
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (!pagandoRef.current) {
-          setCuentaCobro(null);
-          setPagoError('');
-        }
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const items = enfocables();
-      if (!items.length) {
-        e.preventDefault();
-        return;
-      }
-      const primero = items[0];
-      const ultimo = items[items.length - 1];
-      if (e.shiftKey && document.activeElement === primero) {
-        e.preventDefault();
-        ultimo.focus();
-      } else if (!e.shiftKey && document.activeElement === ultimo) {
-        e.preventDefault();
-        primero.focus();
-      }
-    };
-
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      document.body.style.overflow = overflowPrevio;
-      const origen = origenFocoRef.current;
-      origenFocoRef.current = null;
-      if (origen && origen.isConnected && typeof origen.focus === 'function') origen.focus();
-    };
-  }, [cuentaCobro]);
-
   const pagadaHoy = useMemo(() => {
     if (!data) return null;
     return (data.cuentas || []).find((c) => c.pago && c.pago.fecha === String(data.fecha || '').slice(0, 10)) || null;
   }, [data]);
 
   const abrirCobro = (cuenta) => {
-    origenFocoRef.current = document.activeElement;
     setCuentaCobro(cuenta);
     setMonto(String(cuenta.totalEstimado ?? ''));
     setMetodo('Efectivo');
@@ -285,7 +233,7 @@ export default function Billing() {
                 if (e.target === e.currentTarget) cerrarCobro();
               }}
             >
-              <form className="modal-sheet" onSubmit={confirmarPago} noValidate ref={modalRef}>
+              <form className="modal-sheet" onSubmit={confirmarPago} noValidate>
                 <div className="row between top">
                   <div className="stack" style={{ gap: 2 }}>
                     <span className="label muted">Registrar pago · {cuentaCobro.folio}</span>

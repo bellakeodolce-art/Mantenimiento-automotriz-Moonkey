@@ -9,7 +9,7 @@ const {
   insertarInspeccionDefaults,
   generarFolio,
   generarCodigoAcceso,
-} = require('./taller');
+} = require('../modules/ordenes/repository');
 
 const router = express.Router();
 

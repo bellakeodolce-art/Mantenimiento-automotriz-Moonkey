@@ -4,6 +4,7 @@ const { asyncHandler, bad, conflict, notFound, text } = require('../utils');
 const {
   hashPassword,
   verifyPassword,
+  needsRehash,
   createToken,
   getSession,
   revokeToken,
@@ -118,6 +119,13 @@ router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
     if (!empleado || !verifyPassword(password, empleado.PinHash)) {
       return res.status(401).json({ error: 'Código o contraseña de asesor incorrectos' });
     }
+    if (needsRehash(empleado.PinHash)) {
+      await pool
+        .request()
+        .input('id', sql.Int, empleado.Id)
+        .input('hash', sql.NVarChar(256), hashPassword(password))
+        .query('UPDATE dbo.Empleados SET PinHash = @hash WHERE Id = @id');
+    }
     const perfil = {
       id: empleado.Id,
       role: 'empleado',
@@ -133,6 +141,13 @@ router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
   const cliente = await buscarCliente(pool, identificador);
   if (!cliente || !cliente.CuentaActiva || !verifyPassword(password, cliente.PasswordHash)) {
     return res.status(401).json({ error: 'Correo, placa o contraseña incorrectos' });
+  }
+  if (needsRehash(cliente.PasswordHash)) {
+    await pool
+      .request()
+      .input('id', sql.Int, cliente.Id)
+      .input('hash', sql.NVarChar(256), hashPassword(password))
+      .query('UPDATE dbo.Clientes SET PasswordHash = @hash WHERE Id = @id');
   }
   const vehiculos = await vehiculosDeCliente(pool, cliente.Id);
   const perfil = {

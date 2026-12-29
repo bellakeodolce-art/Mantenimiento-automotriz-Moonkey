@@ -5,14 +5,36 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 24;
 const sessions = new Map();
 const resetCodes = new Map();
 
-function hashPassword(value) {
+const SCRYPT_PREFIX = 'scrypt$';
+const SCRYPT_KEY_LEN = 64;
+
+function hashLegacySha256(value) {
   return crypto.createHash('sha256').update(`${SECRET}:${value}`).digest('hex');
+}
+
+function hashPassword(value) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(value), salt, SCRYPT_KEY_LEN).toString('hex');
+  return `${SCRYPT_PREFIX}${salt}$${derived}`;
+}
+
+function needsRehash(hash) {
+  return !hash || !String(hash).startsWith(SCRYPT_PREFIX);
 }
 
 function verifyPassword(value, hash) {
   if (!hash) return false;
-  const expected = Buffer.from(String(hash), 'utf8');
-  const actual = Buffer.from(hashPassword(value), 'utf8');
+  const stored = String(hash);
+  if (stored.startsWith(SCRYPT_PREFIX)) {
+    const parts = stored.split('$');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return false;
+    const expected = Buffer.from(parts[2], 'hex');
+    if (expected.length !== SCRYPT_KEY_LEN) return false;
+    const actual = crypto.scryptSync(String(value), parts[1], SCRYPT_KEY_LEN);
+    return crypto.timingSafeEqual(expected, actual);
+  }
+  const expected = Buffer.from(stored, 'utf8');
+  const actual = Buffer.from(hashLegacySha256(value), 'utf8');
   if (expected.length !== actual.length) return false;
   return crypto.timingSafeEqual(expected, actual);
 }
@@ -115,6 +137,7 @@ function clearResetCode(identifier) {
 module.exports = {
   hashPassword,
   verifyPassword,
+  needsRehash,
   createToken,
   getSession,
   revokeToken,

@@ -1,8 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const {
   hashPassword,
   verifyPassword,
+  needsRehash,
   createToken,
   getSession,
   revokeToken,
@@ -33,13 +35,25 @@ function mockRes() {
   };
 }
 
-test('hashPassword genera hashes verificables y rechaza valores distintos', () => {
-  const hash = hashPassword('jeep1234');
-  assert.equal(hash, hashPassword('jeep1234'));
-  assert.notEqual(hash, hashPassword('jeep12345'));
-  assert.equal(verifyPassword('jeep1234', hash), true);
-  assert.equal(verifyPassword('incorrecta', hash), false);
+test('hashPassword genera hashes scrypt únicos, verificables y rechaza valores distintos', () => {
+  const hashA = hashPassword('jeep1234');
+  const hashB = hashPassword('jeep1234');
+  assert.match(hashA, /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/);
+  assert.notEqual(hashA, hashB);
+  assert.equal(needsRehash(hashA), false);
+  assert.equal(verifyPassword('jeep1234', hashA), true);
+  assert.equal(verifyPassword('jeep1234', hashB), true);
+  assert.equal(verifyPassword('incorrecta', hashA), false);
   assert.equal(verifyPassword('jeep1234', null), false);
+  assert.equal(verifyPassword('jeep1234', 'scrypt$bad$short'), false);
+});
+
+test('verifyPassword mantiene compatibilidad con hashes SHA-256 heredados y marca needsRehash', () => {
+  const secret = process.env.AUTH_SECRET || 'jeep-service-editorial-secret';
+  const legacyHash = crypto.createHash('sha256').update(`${secret}:jeep1234`).digest('hex');
+  assert.equal(needsRehash(legacyHash), true);
+  assert.equal(verifyPassword('jeep1234', legacyHash), true);
+  assert.equal(verifyPassword('otra', legacyHash), false);
 });
 
 test('sesiones: crear, consultar, expirar por token inválido y revocar', () => {

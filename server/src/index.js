@@ -12,7 +12,7 @@ const reparacionesRouter = require('./routes/reparaciones');
 const gastosRouter = require('./routes/gastos');
 const resumenRouter = require('./routes/resumen');
 const authRouter = require('./routes/auth');
-const tallerRouter = require('./routes/taller');
+const tallerRouter = require('./modules/ordenes/routes');
 
 const app = express();
 const origenesPermitidos = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
